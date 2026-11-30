@@ -115,21 +115,7 @@ class Navigator:
         self.visual_target = ball
 
         if pose is not None:
-            if ball[0] < self.fork:
-                return STOP, "ball inside fork"
-            point = field_point(pose, ball)
-            if inside_zone(point, self.config["drop_zone"]):
-                self.target = self.visual_target = None
-                self.phase = "lane_start"
-                return STOP, "ball already in drop zone"
-            # 连续两帧用墙标确认同一球的位置，才交给原有的推送对准流程。
-            confirmed = self.target is not None and dist(point, self.target) <= MATCH_DISTANCE_M
-            self.target = point
-            if not confirmed:
-                return STOP, "confirming target with wall tag"
-            self.staging = True
-            self.phase = "approach"
-            return STOP, "target confirmed"
+            return self._confirm_visual_target(pose, ball)
 
         self.target = None
         gap = ball[0] - self.fork - self.config["visual_standoff_m"]
@@ -139,6 +125,23 @@ class Navigator:
         self.phase = "visual_approach"
         velocity = drive_to((0, 0, 0), (gap, ball[1]), 0, self.config["visual_approach_speed_m_s"])
         return velocity, "approach by camera"
+
+    def _confirm_visual_target(self, pose, ball):
+        if ball[0] < self.fork:
+            return STOP, "ball inside fork"
+        point = field_point(pose, ball)
+        if inside_zone(point, self.config["drop_zone"]):
+            self.target = self.visual_target = None
+            self.phase = "lane_start"
+            return STOP, "ball already in drop zone"
+        # 连续两帧用墙标确认同一球的位置，才交给推送对准流程。
+        confirmed = self.target is not None and dist(point, self.target) <= MATCH_DISTANCE_M
+        self.target = point
+        if not confirmed:
+            return STOP, "confirming target with wall tag"
+        self.staging = True
+        self.phase = "approach"
+        return STOP, "target confirmed"
 
     def search(self, pose, balls):
         start, end = self.lane_endpoints()
@@ -242,34 +245,43 @@ class Navigator:
         self.turn_deadline = monotonic() + self.config["turn_timeout_s"]
         return STOP, "quarter turn complete"
 
+    def _face_wall_tag(self, wheel_yaw):
+        # 侧向转完可能看不到墙标。恢复墙标前，只允许原地转回。
+        if wheel_yaw is None or monotonic() >= self.turn_deadline:
+            return STOP, "waiting for wall tag"
+        error = angle_error(pi, wheel_yaw)
+        if abs(error) <= TURN_TOLERANCE_RAD:
+            return STOP, "waiting for wall tag"
+        return (0.0, 0.0, turn_rate(error)), "face wall tag"
+
+    def _step_without_wall_tag(self, balls):
+        self.approach_misses = 0
+        if self.phase not in ("lane_start", "search", "approach"):
+            return STOP, "wall tag unavailable"
+        if self.phase == "search":
+            self.target = None
+        return self.approach_by_camera(None, balls)
+
+    def _return_to_lane(self, pose):
+        point = self.resume_point or self.lane_endpoints()[0]
+        if dist(pose[:2], point) <= POSITION_TOLERANCE_M and abs(angle_error(pi, pose[2])) <= 0.12:
+            self.phase = "search"
+            return STOP, "lane start reached"
+        return drive_to(pose, point, pi, self.config["search_speed_m_s"]), "return to lane"
+
     def step(self, pose, balls, *, wheel_yaw=None):
         if self.phase == "finished":
             return STOP, "finished"
         if self.phase == "turn":
             return self.turn(pose[2] if pose is not None else wheel_yaw)
         if self.phase == "return_to_lane" and pose is None:
-            # 侧向转完可能看不到墙标。恢复墙标前，只允许原地转回。
-            if wheel_yaw is None or monotonic() >= self.turn_deadline:
-                return STOP, "waiting for wall tag"
-            error = angle_error(pi, wheel_yaw)
-            if abs(error) <= TURN_TOLERANCE_RAD:
-                return STOP, "waiting for wall tag"
-            return (0.0, 0.0, turn_rate(error)), "face wall tag"
+            return self._face_wall_tag(wheel_yaw)
         if self.phase in ("visual_approach", "wait_for_tag"):
             return self.approach_by_camera(pose, balls)
         if pose is None:
-            self.approach_misses = 0
-            if self.phase not in ("lane_start", "search", "approach"):
-                return STOP, "wall tag unavailable"
-            if self.phase == "search":
-                self.target = None
-            return self.approach_by_camera(None, balls)
+            return self._step_without_wall_tag(balls)
         if self.phase in ("lane_start", "return_to_lane"):
-            point = self.resume_point or self.lane_endpoints()[0]
-            if dist(pose[:2], point) <= POSITION_TOLERANCE_M and abs(angle_error(pi, pose[2])) <= 0.12:
-                self.phase = "search"
-                return STOP, "lane start reached"
-            return drive_to(pose, point, pi, self.config["search_speed_m_s"]), "return to lane"
+            return self._return_to_lane(pose)
         if self.phase == "search":
             return self.search(pose, balls)
         if self.phase == "approach":

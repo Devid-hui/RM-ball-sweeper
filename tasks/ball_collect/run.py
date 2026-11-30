@@ -24,6 +24,26 @@ from tasks.ball_detect.hsv import HsvBallDetector
 ROOT = Path(__file__).resolve().parents[2]
 
 
+def _apply_live_config(config, settings, protocol):
+    if protocol == "c26" and config["c26_watchdog_verified"] is not True:
+        raise ValueError("C26 实车需要烧录超时停车固件并架空验收，再设置 c26_watchdog_verified 为 true")
+    # 旧的实车配置已经要求用户显式填写这两项；预演的示例值不能驱动车轮。
+    counts = settings.get("encoder_counts_per_rev")
+    signs = settings.get("drive_sign_abcd")
+    if settings.get("drive_calibrated", counts is not None and signs is not None) is not True:
+        raise ValueError("实测每圈计数和轮向后，在实车配置中设置 drive_calibrated 为 true")
+    if type(counts) is not int or counts <= 0:
+        raise ValueError("实车模式需要填写每轮完整一圈的 encoder_counts_per_rev")
+    if signs is None:
+        raise ValueError("实车模式需要填写 A、B、C、D 的 drive_sign_abcd")
+    if protocol != "collect1":
+        return
+    if config["max_wheel_rad_s"] * counts * 20 / tau > 1000000:
+        raise ValueError("轮速上限和编码器分辨率超过固件指令范围")
+    # 老的实测文件没有轮序字段，按当时使用的接线解释。
+    config["wheel_order_abcd"] = settings.get("wheel_order_abcd", list(LEGACY_CHANNEL_ORDER))
+
+
 def load_config(path, live, protocol="collect1"):
     config = json.loads((ROOT / "configs/collector.json").read_text())
     settings = json.loads(path.read_text())
@@ -57,21 +77,7 @@ def load_config(path, live, protocol="collect1"):
     if type(config["turn_direction"]) is not int or abs(config["turn_direction"]) != 1:
         raise ValueError("turn_direction 须为 1（左转）或 -1（右转）")
     if live:
-        if protocol == "c26" and config["c26_watchdog_verified"] is not True:
-            raise ValueError("C26 实车需要烧录超时停车固件并架空验收，再设置 c26_watchdog_verified 为 true")
-        # 旧的实车配置已经要求用户显式填写这两项；预演的示例值不能驱动车轮。
-        counts, signs = settings.get("encoder_counts_per_rev"), settings.get("drive_sign_abcd")
-        if settings.get("drive_calibrated", counts is not None and signs is not None) is not True:
-            raise ValueError("实测每圈计数和轮向后，在实车配置中设置 drive_calibrated 为 true")
-        if type(counts) is not int or counts <= 0:
-            raise ValueError("实车模式需要填写每轮完整一圈的 encoder_counts_per_rev")
-        if signs is None:
-            raise ValueError("实车模式需要填写 A、B、C、D 的 drive_sign_abcd")
-        if protocol == "collect1" and config["max_wheel_rad_s"] * counts * 20 / tau > 1000000:
-            raise ValueError("轮速上限和编码器分辨率超过固件指令范围")
-        # 老的实测文件没有轮序字段，按当时使用的接线解释。
-        if protocol == "collect1":
-            config["wheel_order_abcd"] = settings.get("wheel_order_abcd", list(LEGACY_CHANNEL_ORDER))
+        _apply_live_config(config, settings, protocol)
     for key in ("drive_sign_abcd", "c26_encoder_sign_abcd"):
         signs = config[key]
         if not isinstance(signs, list) or len(signs) != 4 or any(
@@ -183,10 +189,9 @@ def run(args, config):
                 phase, releases = navigator.phase, navigator.deliveries
             wheels = mecanum.inverse(velocity, config["max_wheel_rad_s"])
             age_ms = frame_age_ms(received_ns, config["max_frame_age_s"])
-            if chassis is not None:
-                reply_counts = chassis.send(wheels)
-                if reply_counts is not None:
-                    counts = reply_counts
+            reply_counts = chassis.send(wheels) if chassis is not None else None
+            if reply_counts is not None:
+                counts = reply_counts
             print(json.dumps(dict(frame=number, vision=vision, detections=len(boxes), balls_m=balls, tag_pose=pose,
                                   phase=phase, reason=reason, velocity=velocity, wheels=wheels,
                                   factory_car_preview=c26_command(wheels, config) if chassis is None else None,
