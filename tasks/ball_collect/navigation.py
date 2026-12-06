@@ -29,6 +29,17 @@ def drive_to(pose, point, heading, speed):
             scale * (-sin(yaw) * dx + cos(yaw) * dy), turn)
 
 
+def fast_follow_velocity(ball, stop_forward, speed):
+    forward, left = ball
+    gap = forward - stop_forward
+    if gap <= 0.01:
+        return STOP
+    # At high speed, slow down before reaching the fork's standoff.
+    magnitude = min(speed, gap / 0.30)
+    scale = magnitude / hypot(gap, left)
+    return scale * gap, scale * left, 0.0
+
+
 def field_point(pose, ball):
     x, y, yaw = pose
     forward, left = ball
@@ -43,36 +54,47 @@ def inside_zone(point, zone, margin=0.0):
 
 
 class BallFollower:
-    """在车体坐标中跟随同一颗球，到叉前预留距离即停车。"""
+    """单帧发现球后跟随，短暂漏检时最多继续向前一秒。"""
 
     def __init__(self, config, minimum_candidate_forward_m):
         self.stop_forward = config["fork_forward_m"] + config["visual_standoff_m"]
         self.minimum_forward = max(config["fork_forward_m"], minimum_candidate_forward_m)
         self.speed = config["visual_approach_speed_m_s"]
         self.target = None
+        self.last_seen = None
+        self.forward_speed = 0.0
 
     def step(self, balls):
-        if self.target is None:
-            visible = (ball for ball in balls if ball[0] >= self.minimum_forward)
-            self.target = min(visible, key=lambda ball: hypot(*ball), default=None)
-            return STOP, "confirming target" if self.target is not None else "no visible ball"
-
-        nearest = min(balls, key=lambda ball: dist(ball, self.target), default=None)
-        if nearest is None or dist(nearest, self.target) > MATCH_DISTANCE_M:
+        now = monotonic()
+        candidates = [ball for ball in balls if ball[0] >= self.minimum_forward]
+        if self.target is not None:
+            nearest = min(balls, key=lambda ball: dist(ball, self.target), default=None)
+            if nearest is not None and dist(nearest, self.target) <= MATCH_DISTANCE_M:
+                candidates = [nearest]
+        if not candidates:
+            if self.last_seen is not None and now - self.last_seen < 1.0 and self.forward_speed > 0:
+                return (self.forward_speed, 0.0, 0.0), "ball lost, continuing forward"
             self.target = None
-            return STOP, "visual target lost"
+            self.last_seen = None
+            self.forward_speed = 0.0
+            return STOP, "no visible ball"
 
-        self.target = nearest
-        forward, left = nearest
+        self.target = min(candidates, key=lambda ball: hypot(*ball))
+        self.last_seen = now
+        forward, left = self.target
         gap = forward - self.stop_forward
         if gap <= 0.01:
+            self.forward_speed = 0.0
             return STOP, "ball at standoff"
-        return drive_to(STOP, (gap, left), 0, self.speed), "following ball"
+        velocity = drive_to(STOP, (gap, left), 0, self.speed)
+        self.forward_speed = velocity[0]
+        return velocity, "following ball"
 
 
 class Navigator:
-    def __init__(self, config, minimum_candidate_forward_m=0.0):
+    def __init__(self, config, minimum_candidate_forward_m=0.0, *, search_speed_m_s=None):
         self.config = config
+        self.search_speed_m_s = config["search_speed_m_s"] if search_speed_m_s is None else search_speed_m_s
         self.phase = "lane_start"
         self.lane = 0
         self.deliveries = 0
@@ -156,7 +178,7 @@ class Navigator:
             return STOP, "confirming target"
         self.target = self.visual_target = None
         if dist(pose[:2], end) > POSITION_TOLERANCE_M:
-            return drive_to(pose, end, pi, self.config["search_speed_m_s"]), "search lane"
+            return drive_to(pose, end, pi, self.search_speed_m_s), "search lane"
         self.lane += 1
         self.resume_point = None
         self.phase = "finished" if self.lane == len(self.config["lane_starts"]) else "lane_start"

@@ -1,0 +1,13 @@
+{
+  "drive_calibrated": false,
+  "c26_watchdog_verified": false,
+  "vision": "onnx-ground",
+  "run_limit_s": 1800.0,
+  "debug_ros2": {
+    "enable": true,
+    "image_hz": 5.0,
+    "jpeg_quality": 70,
+    "yolo_confidence": 0.30,
+    "yolo_nms_iou": 0.70
+  }
+}

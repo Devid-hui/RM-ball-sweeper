@@ -172,8 +172,9 @@ class C26:
             raise TimeoutError("C26 编码器采样号持续未更新，停车")
         return counts, sample
 
-    def send(self, wheels):
-        send_factory_car(self.serial, c26_command(wheels, self.config).encode("ascii"))
+    def send(self, wheels, *, command_scale=None):
+        payload = c26_command(wheels, self.config, command_scale=command_scale).encode("ascii")
+        send_factory_car(self.serial, payload)
 
     def close(self):
         try:
@@ -182,10 +183,12 @@ class C26:
             self.serial.close()
 
 
-def c26_command(wheels, config):
+def c26_command(wheels, config, *, command_scale=None):
+    if command_scale is None:
+        command_scale = config["c26_command_scale"]
     return factory_car_command(
         wheels, config["wheel_radius_m"], config["wheel_order_abcd"],
-        drive_sign_abcd=config["drive_sign_abcd"], command_scale=config["c26_command_scale"],
+        drive_sign_abcd=config["drive_sign_abcd"], command_scale=command_scale,
     )
 
 

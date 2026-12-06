@@ -11,10 +11,11 @@ from pathlib import Path
 
 import cv2
 
-from tasks.ball_collect.navigation import BallFollower, Navigator
+from tasks.ball_collect.navigation import STOP, BallFollower, Navigator, fast_follow_velocity
 from tasks.ball_collect.openrf1 import (
     C26, ENCODER_SIGN_ABCD, LEGACY_CHANNEL_ORDER, WHEEL_ORDER, OpenRF1, WheelHeading, c26_command,
 )
+from tasks.ball_collect.ros_debug import RosDebug, debug_settings
 from tasks.ball_collect.wall_tag import WallTag
 from tasks.ball_detect.detect_cpu import BallDetector, image_frames
 from tasks.ball_detect.ground_position import BALL_RADIUS_M, GroundProjector
@@ -28,6 +29,7 @@ def load_config(path, live, protocol="collect1"):
     config = json.loads((ROOT / "configs/collector.json").read_text())
     settings = json.loads(path.read_text())
     config.update(settings)
+    debug_settings(config.get("debug_ros2", {}))
     for key in ("wheel_radius_m", "wheelbase_m", "track_m", "fork_forward_m", "fork_width_m",
                 "tag_size_m", "search_speed_m_s", "approach_speed_m_s", "push_speed_m_s",
                 "visual_approach_speed_m_s", "visual_standoff_m", "push_entry_gap_m", "reverse_m",
@@ -35,6 +37,9 @@ def load_config(path, live, protocol="collect1"):
                 "run_limit_s", "turn_timeout_s", "diameter_scale", "c26_command_scale"):
         if not isfinite(config[key]) or config[key] <= 0:
             raise ValueError(f"{key} 须为正数")
+    speed = config.get("c26_drive_speed_m_s")
+    if speed is not None and (not isfinite(speed) or speed <= 0):
+        raise ValueError("c26_drive_speed_m_s 须为正数")
     if config["fork_width_m"] <= 2 * BALL_RADIUS_M:
         raise ValueError("前叉内宽必须大于球径")
     if config["visual_standoff_m"] <= BALL_RADIUS_M:
@@ -100,7 +105,8 @@ def collection_frames(args, config):
 
     from ball_camera import HikCamera
 
-    camera = HikCamera(args.serial)
+    camera = HikCamera(args.serial, exposure_ms=config.get("camera_exposure_ms", 8.0),
+                       gain=config.get("camera_gain", 8.0))
     start = last_frame = time.monotonic()
     timeout = config["camera_startup_timeout_s"]
     while time.monotonic() - start < config["run_limit_s"]:
@@ -137,6 +143,11 @@ def open_chassis(args, config, mecanum, stack):
 def run(args, config):
     from ball_chassis import Mecanum
 
+    c26_speed = config.get("c26_drive_speed_m_s") if args.protocol == "c26" else None
+    if c26_speed is not None:
+        config = dict(config, search_speed_m_s=c26_speed, approach_speed_m_s=c26_speed,
+                      visual_approach_speed_m_s=c26_speed, push_speed_m_s=c26_speed,
+                      max_wheel_rad_s=c26_speed / config["wheel_radius_m"])
     cv2.setNumThreads(1)
     ground = GroundProjector(args.calibration)
     vision = args.vision or config["vision"]
@@ -158,6 +169,11 @@ def run(args, config):
 
     with ExitStack() as stack:
         output = stack.enter_context(args.output.open("x")) if args.output else sys.stdout
+        debug = None
+        debug_config = config.get("debug_ros2", {})
+        if debug_config.get("enable"):
+            debug = RosDebug(debug_config, detector if vision == "onnx-ground" else None)
+            stack.callback(debug.close)
         frames = collection_frames(args, config)
         stack.callback(frames.close)
         chassis, heading = open_chassis(args, config, mecanum, stack)
@@ -168,7 +184,11 @@ def run(args, config):
             if (image.shape[1], image.shape[0]) != ground.image_size:
                 raise ValueError(f"图像是 {image.shape[1]}×{image.shape[0]}，与标定 {ground.image_size} 不符")
             counts, sampled_at = chassis.read_feedback() if heading is not None else (None, None)
-            boxes, _ = detector.detect(image)
+            if debug is not None:
+                debug.update_parameters()
+                detection_start = time.perf_counter()
+            boxes, scores = detector.detect(image)
+            detector_ms = (time.perf_counter() - detection_start) * 1000 if debug is not None else None
             positions = [locate(box) for box in boxes]
             balls = [(point["x_m"], point["y_m"]) for point in positions if point is not None]
             pose = tag.pose(image) if tag is not None else None
@@ -178,6 +198,11 @@ def run(args, config):
             if follower is not None:
                 velocity, reason = follower.step(balls)
                 phase, releases = "follow_ball", 0
+                if c26_speed is not None:
+                    if reason == "following ball":
+                        velocity = fast_follow_velocity(follower.target, follower.stop_forward, c26_speed)
+                    elif velocity != STOP:
+                        velocity, reason = STOP, "visual target lost"
             else:
                 velocity, reason = navigator.step(pose, balls, wheel_yaw=wheel_yaw)
                 phase, releases = navigator.phase, navigator.deliveries
@@ -187,13 +212,15 @@ def run(args, config):
                 reply_counts = chassis.send(wheels)
                 if reply_counts is not None:
                     counts = reply_counts
-            print(json.dumps(dict(frame=number, vision=vision, detections=len(boxes), balls_m=balls, tag_pose=pose,
-                                  phase=phase, reason=reason, velocity=velocity, wheels=wheels,
-                                  factory_car_preview=c26_command(wheels, config) if chassis is None else None,
-                                  encoder_abcd=counts, encoder_sample=sampled_at if use_c26 else None,
-                                  heading_rad=wheel_yaw, releases=releases,
-                                  frame_age_ms=age_ms)),
-                  file=output, flush=True)
+            status = json.dumps(dict(frame=number, vision=vision, detections=len(boxes), balls_m=balls, tag_pose=pose,
+                                     phase=phase, reason=reason, velocity=velocity, wheels=wheels,
+                                     factory_car_preview=c26_command(wheels, config) if chassis is None else None,
+                                     c26_command_sent=c26_command(wheels, config) if use_c26 else None,
+                                     encoder_abcd=counts, encoder_sample=sampled_at if use_c26 else None,
+                                     heading_rad=wheel_yaw, releases=releases, frame_age_ms=age_ms))
+            print(status, file=output, flush=True)
+            if debug is not None:
+                debug.publish(image, boxes, scores, velocity, detector_ms, status)
             if phase == "finished" or number == args.frames:
                 break
         if number == 0:
@@ -206,6 +233,7 @@ def main():
     source.add_argument("--images", nargs="+", type=Path)
     source.add_argument("--serial", metavar="CAMERA_ID")
     parser.add_argument("--drive", action="store_true", help="启用实车轮速和编码器反馈")
+    parser.add_argument("--ros-debug", action="store_true", help="启用 ROS 2 调试发布，可与实车驱动同时使用")
     parser.add_argument("--protocol", choices=["c26", "collect1"], default="c26",
                         help="默认 C26，collect1 供候选固件联调")
     mode = parser.add_mutually_exclusive_group()
@@ -215,6 +243,8 @@ def main():
     parser.add_argument("--config", type=Path, default=ROOT / "configs/collector.json")
     parser.add_argument("--calibration", type=Path, default=ROOT / "configs/hikrobot_DA6415777.yaml")
     parser.add_argument("--threads", type=int)
+    parser.add_argument("--exposure-ms", type=float, help="海康相机手动曝光时间，单位 ms，默认 8")
+    parser.add_argument("--gain", type=float, help="海康相机手动增益，默认 8")
     parser.add_argument("--vision", choices=["hsv-diameter", "onnx-ground"], help="覆盖配置中的识球和测距方案")
     parser.add_argument("--frames", type=int)
     parser.add_argument("--output", type=Path)
@@ -225,8 +255,19 @@ def main():
         parser.error("--frames 须为正整数")
     try:
         config = load_config(args.config, args.drive, args.protocol)
+        if args.ros_debug:
+            defaults = json.loads((ROOT / "configs/collector_debug.json").read_text())["debug_ros2"]
+            config["debug_ros2"] = debug_settings({**defaults, **config.get("debug_ros2", {}), "enable": True})
     except ValueError as error:
         parser.error(str(error))
+    if args.exposure_ms is not None:
+        if not isfinite(args.exposure_ms) or args.exposure_ms <= 0:
+            parser.error("--exposure-ms 须为正数")
+        config["camera_exposure_ms"] = args.exposure_ms
+    if args.gain is not None:
+        if not isfinite(args.gain) or args.gain < 0:
+            parser.error("--gain 须为非负数")
+        config["camera_gain"] = args.gain
     run(args, config)
 
 

@@ -81,7 +81,47 @@ tools/run_collector.sh --serial DA6415777 --drive --config /path/to/vehicle.json
 
 加 `--follow-ball` 可先验证单球跟随。使用系统串口时传入 `--port /dev/ttyUSB0` 等实际设备并安装 pyserial。候选固件使用 `--drive --protocol collect1`，默认端口为 `/dev/ttyS4`，也可显式指定 `--port ch340`。车体速度以前进、左移、逆时针为正。
 
+## ROS 2 与 Foxglove 调试
+
+调试配置为 `configs/collector_debug.json`，使用 ONNX YOLO，带框图默认以至多 5 Hz 发布，JPEG 质量为 70。用该配置做预演时发布速度建议。实车同时调试时，改用已验收的实车配置，指定 `--drive --ros-debug`，在 `status` 里可看 `c26_command_sent`、`encoder_abcd` 和 `encoder_sample`。`c26_command_sent` 只列已收到 C26 应答的指令。
+
+在 ROCK 4D 上打开两个终端。当前板上安装的是 ROS 2 Lyrical。两个终端都要加载 ROS 环境。运行采球程序的 Python 必须能导入 `rclpy`，并与编译 `build-hik` 时使用的 Python 版本兼容。
+
+```bash
+source /opt/ros/lyrical/setup.bash
+sudo apt install "ros-${ROS_DISTRO}-foxglove-bridge"
+ros2 launch foxglove_bridge foxglove_bridge_launch.xml port:=8765
+```
+
+另一个终端进入项目根目录，使用能读取系统 ROS 依赖的 Python 环境。首次运行可创建带系统包访问权限的虚拟环境。去掉 `--follow-ball` 可预演带墙标的完整采球流程。
+
+```bash
+source /opt/ros/lyrical/setup.bash
+python3 -m venv --system-site-packages .venv-ros
+. .venv-ros/bin/activate
+python -m pip install numpy opencv-contrib-python-headless onnxruntime
+python -c "import rclpy, geometry_msgs.msg, sensor_msgs.msg"
+tools/run_collector.sh --serial DA6415777 --config configs/collector_debug.json --follow-ball
+```
+
+采球程序每次打开相机都会关闭自动曝光和自动增益，并写入手动值。可在启动命令后加 `--exposure-ms 20 --gain 8`。MVS 的 `ExposureTime` 若以微秒显示，除以 1000 再传给 `--exposure-ms`。修改后重启采球进程，并查看开头的 `HikRobot config` 日志核对请求值。
+
+在 Mac 的 Foxglove 选择 Foxglove WebSocket，填 `ws://ROCK4D_IP:8765`。参见 [Foxglove ROS 2 连接说明](https://docs.foxglove.dev/docs/getting-started/frameworks/ros2)。
+
+| ROS 2 话题，统一前缀 `/ball_collect_debug/` | 面板与内容 |
+| --- | --- |
+| `image/compressed` | Image，检测框、任务阶段、下一步运动方向和速度、C26 指令、YOLO 帧率 |
+| `detector_ms`、`yolo_fps`、`loop_hz` | Plot 的 `.data`，检测耗时、YOLO 等效处理帧率、整条处理循环频率 |
+| `velocity_preview` | Plot 的 `.twist.linear.x`、`.twist.linear.y`、`.twist.angular.z` |
+| `status` | Raw Messages 的 `.data`，球的位置、墙标位姿、决策原因和预览轮速的 JSON |
+
+画面中的 `C26 SENT` 是已收到控制板应答的指令，`C26 PREVIEW` 是预演指令。`PLAN` 显示运动学轮速限幅前的车体目标，X 为前进、Y 为左移、W 为逆时针。`yolo_fps` 按单帧检测耗时（含模型预处理和后处理）换算，整条采球链路的实际处理频率看 `loop_hz`。
+
+Foxglove Parameters 面板中，`/ball_collect_debug` 节点支持在线修改 `yolo_confidence`、`yolo_nms_iou`、`image_hz` 和 `jpeg_quality`。也可用 `ros2 param set /ball_collect_debug yolo_confidence 0.40` 验证参数更新。修改在后续帧生效，重启时从 JSON 重新读取。跟随速度、墙标尺寸和相机标定通过项目配置修改后重启。
+
 ## 实车参数和验收
+
+本地的 `configs/collector.rock4d.json` 是 2026-12-06 从 ROCK 4D 的 `configs/collector.json` 同步的实车配置。在本地检查板端实际值时使用这份副本，其中 C26 采用 `c26_drive_speed_m_s` 和全局 `c26_command_scale`。默认示例 `configs/collector.json` 用于本地预演和测试。
 
 任务参数集中在 `configs/collector.json`。可复制为场地专用 JSON，再用 `--config` 指定。相机参数在 `configs/hikrobot_DA6415777.yaml`，可用 `--calibration` 切换。
 
