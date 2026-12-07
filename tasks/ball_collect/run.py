@@ -83,6 +83,11 @@ def load_config(path, live, protocol="collect1"):
         raise ValueError("lane_starts 须填写位于巡线终点后方的起点")
     if type(config["tag_id"]) is not int or not 0 <= config["tag_id"] < 587:
         raise ValueError("tag_id 超出 AprilTag 36h11 范围")
+    distance = config["tag_match_distance_m"]
+    if type(distance) not in (int, float) or not isfinite(distance) or distance <= 0:
+        raise ValueError("tag_match_distance_m 须为正数")
+    if type(config["tag_loss_frames"]) is not int or config["tag_loss_frames"] < 1:
+        raise ValueError("tag_loss_frames 须为正整数")
     if type(config["max_deliveries"]) is not int or config["max_deliveries"] < 1:
         raise ValueError("max_deliveries 须为正整数")
     if type(config["turn_direction"]) is not int or abs(config["turn_direction"]) != 1:
