@@ -1,0 +1,109 @@
+"""验证标签前直推停车、丢标恢复和纸张旋转时的地面坐标。"""
+import json
+import math
+import os
+import unittest
+from pathlib import Path
+from unittest.mock import Mock
+
+import cv2
+import numpy as np
+
+from tasks.ball_collect.navigation import Navigator, STOP, angle_error, field_point
+from tasks.ball_collect.wall_tag import WallTag
+from tasks.ball_detect.ground_position import GroundProjector
+
+
+ROOT = Path(__file__).resolve().parents[1]
+
+
+class TagStopTest(unittest.TestCase):
+    def setUp(self):
+        config = json.loads((ROOT / "configs/collector.json").read_text())
+        self.nav = Navigator(config)
+
+    def test_logged_start_advances_without_turn_and_waits_on_tag_loss(self):
+        pose = (0.672412, -0.018653, -3.054784)
+        velocity, reason = self.nav.step(pose, [])
+        self.assertEqual(reason, "approach tag")
+        self.assertGreater(velocity[0], 0)
+        self.assertEqual(velocity[2], 0)
+        self.assertEqual(self.nav.step(None, [])[0], STOP)
+        self.assertEqual(self.nav.step(pose, [])[0], velocity)
+
+    def test_acquires_aligns_pushes_and_holds_at_ten_centimeters_from_tip(self):
+        pose = (0.67, 0.04, math.pi)
+        ball = [(0.29, 0.07)]
+        for _ in range(2):
+            self.assertEqual(self.nav.step(pose, ball)[0], STOP)
+        velocity, _ = self.nav.step(pose, ball)
+        self.assertAlmostEqual(velocity[0], 0)
+        self.assertGreater(velocity[1], 0)
+        self.assertEqual(velocity[2], 0)
+        self.nav.step((0.60, -0.03, math.pi), [(0.22, 0.0)])
+        self.assertEqual(self.nav.phase, "engage")
+        self.assertEqual(self.nav.step(None, [])[0], STOP)
+        velocity, _ = self.nav.step((0.60, -0.03, math.pi), [])
+        self.assertGreater(velocity[0], 0)
+        self.assertAlmostEqual(velocity[1], 0)
+        self.assertEqual(velocity[2], 0)
+        velocity, _ = self.nav.step((0.53, -0.03, math.pi), [])
+        self.assertEqual(self.nav.phase, "push")
+        self.assertGreater(velocity[0], 0)
+        self.assertEqual(velocity[2], 0)
+        self.assertEqual(self.nav.step(None, [])[0], STOP)
+        self.assertGreater(self.nav.step((0.28, 0.0, math.pi), [])[0][0], 0)
+        self.assertEqual(self.nav.step((0.25, 0.0, math.pi), [])[0], STOP)
+        self.assertEqual(self.nav.phase, "finished")
+        self.assertEqual(self.nav.step(None, ball)[0], STOP)
+
+    def test_angled_tip_at_wall_limit_only_moves_along_wall(self):
+        yaw = math.pi - 0.3
+        pose = (0.10 - 0.15 * math.cos(yaw) + 0.10 * abs(math.sin(yaw)), 0.16, yaw)
+        velocity, _ = self.nav.step(pose, [])
+        dest_x, dest_y = field_point(pose, velocity[:2])
+        self.assertAlmostEqual(dest_x, pose[0])
+        self.assertLess(dest_y, pose[1])
+        self.assertEqual(velocity[2], 0)
+
+    def test_wall_pose_ignores_rotation_of_printed_tag(self):
+        ground = GroundProjector(os.path.relpath(ROOT / "configs/hikrobot_DA6415777.yaml"))
+        tag = WallTag(ground, 0, 0.1)
+        yaw = -math.pi + 0.2
+        # 正向摆放时，标签右、上、外三个轴在场地系中是 Y、Z、X。
+        wall_axes = np.array([[0., 0., 1.], [1., 0., 0.], [0., 1., 0.]])
+        body_to_field = cv2.Rodrigues(np.array([0., 0., yaw]))[0]
+        camera_to_field = body_to_field @ ground.rotation
+        origin = np.array([0.72, -0.08, 0.])
+        translation = camera_to_field.T @ (np.array([0., 0., 0.12]) - origin - body_to_field @ ground.origin)
+        image = np.zeros((1080, 1440, 3), np.uint8)
+        tag.detector = Mock()
+        for paper_angle in (0., math.pi / 2, math.pi):
+            spin = cv2.Rodrigues(np.array([0., 0., paper_angle]))[0]
+            rotation = camera_to_field.T @ wall_axes @ spin
+            pixels, _ = cv2.projectPoints(tag.corners, cv2.Rodrigues(rotation)[0], translation,
+                                          ground.matrix, ground.distortion)
+            tag.detector.detectMarkers.return_value = ([pixels], np.array([[0]]), [])
+            x, y, heading = tag.pose(image)
+            self.assertAlmostEqual(x, origin[0], places=5)
+            self.assertAlmostEqual(y, origin[1], places=5)
+            self.assertAlmostEqual(angle_error(heading, yaw), 0, places=5)
+
+    def test_overshoot_latches_stop_despite_noisy_pose(self):
+        self.nav.step((0.27, 0.15, math.pi), [])
+        for x in (0.241, 0.263):
+            self.assertEqual(self.nav.step((x, 0.15, math.pi), [])[0], STOP)
+            self.assertEqual(self.nav.phase, "finished")
+        self.assertEqual(self.nav.deliveries, 0)
+
+    def test_visible_ball_rolling_out_of_fork_restarts_alignment(self):
+        pose = (0.66, 0.0, math.pi)
+        for _ in range(3):
+            self.nav.step(pose, [(0.22, 0.03)])
+        self.assertEqual(self.nav.phase, "engage")
+        self.assertEqual(self.nav.step(pose, [(0.22, 0.11)])[0], STOP)
+        self.assertEqual(self.nav.phase, "approach")
+        velocity, _ = self.nav.step(pose, [(0.22, 0.11)])
+        self.assertAlmostEqual(velocity[0], 0.)
+        self.assertGreater(velocity[1], 0.)
+        self.assertEqual(velocity[2], 0.)

@@ -10,6 +10,7 @@ from tasks.ball_collect.navigation import Navigator, STOP
 class CollectionRouteTest(unittest.TestCase):
     def setUp(self):
         self.config = json.loads((Path(__file__).resolve().parents[1] / "configs/collector.json").read_text())
+        self.config["tag_stop_clearance_m"] = None  # 本组覆盖保留的巡线投放模式。
         self.config["lane_starts"] = [[1.1, 0.0], [1.1, 0.25]]
         self.nav = Navigator(self.config)
         self.nav.step((1.1, 0.0, math.pi), [])

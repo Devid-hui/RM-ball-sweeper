@@ -86,6 +86,11 @@ def load_config(path, live, protocol="collect1"):
     distance = config["tag_match_distance_m"]
     if type(distance) not in (int, float) or not isfinite(distance) or distance <= 0:
         raise ValueError("tag_match_distance_m 须为正数")
+    if config["tag_stop_clearance_m"] is not None:
+        for key in ("front_tip_forward_m", "tag_stop_clearance_m"):
+            value = config[key]
+            if type(value) not in (int, float) or not isfinite(value) or value <= 0:
+                raise ValueError(f"{key} 须为正数")
     if type(config["tag_loss_frames"]) is not int or config["tag_loss_frames"] < 1:
         raise ValueError("tag_loss_frames 须为正整数")
     if type(config["max_deliveries"]) is not int or config["max_deliveries"] < 1:

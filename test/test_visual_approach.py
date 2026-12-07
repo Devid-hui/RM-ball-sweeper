@@ -11,6 +11,7 @@ class VisualApproachTest(unittest.TestCase):
     def setUp(self):
         path = Path(__file__).resolve().parents[1] / "configs/collector.json"
         self.config = json.loads(path.read_text())
+        self.config["tag_stop_clearance_m"] = None  # 检查原巡线模式的无墙标交接。
         # Use a speed that exercises the limit even at the closest test target.
         self.config["visual_approach_speed_m_s"] = 0.05
         self.config["no_tag_search_speed_m_s"] = 0.10

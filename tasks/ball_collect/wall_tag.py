@@ -1,4 +1,4 @@
-"""用墙标建立地面坐标系。墙外为 X 正，沿墙向标签右侧为 Y 正。"""
+"""用墙标建立地面坐标系。墙外为 X 正，正对墙面时向右为 Y 正。"""
 from math import atan2
 
 import cv2
@@ -42,9 +42,14 @@ class WallTag:
         )[0].reshape(4, 2)
         if np.sqrt(np.mean(np.sum((projected - pixels) ** 2, axis=1))) > 2.5:
             return None
-        chassis_to_tag = tag_to_camera.T @ camera.rotation.T
-        origin = -tag_to_camera.T @ translation.ravel() - chassis_to_tag @ camera.origin
-        forward = chassis_to_tag[:, 0]
-        if origin[2] <= 0 or np.hypot(forward[0], forward[2]) < 0.8:
+        # 以墙面法向确定地面 X 轴。纸张绕法向旋转时，车体的左右和航向符号应保持一致。
+        normal = (camera.rotation @ tag_to_camera[:, 2])[:2]
+        length = np.hypot(*normal)
+        if length < 0.8:
             return None
-        return float(origin[2]), float(origin[0]), atan2(forward[0], forward[2])
+        nx, ny = normal / length
+        dx, dy = -(camera.origin + camera.rotation @ translation.ravel())[:2]
+        x = nx * dx + ny * dy
+        if x <= 0:
+            return None
+        return float(x), float(-ny * dx + nx * dy), atan2(-ny, nx)

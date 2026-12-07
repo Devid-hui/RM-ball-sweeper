@@ -34,7 +34,15 @@ BALL_COLLECTOR_BUILD_DIR="$PWD/build-collector" tools/run_collector.sh \
 
 相机预演改用 `--serial DA6415777`。跟随模式和完整任务共用 C26 串口入口。
 
-### 完整巡线与推送
+### 直推到墙标前停车
+
+完整任务默认使用墙标定位并平移，角速度指令为零。只见墙标时向标签正前方接近。同时见到墙标和球时，连续两帧确认球位，先横移对齐叉口，再向前接球，带球移到标签前停车。已经取得墙标定位后，丢标立即停车，重新定位后继续。到达终点即结束任务。
+
+停车间距 `tag_stop_clearance_m` 默认 0.10 m，从车头最前端量到墙面。四轮中心到前端的实测长度 `front_tip_forward_m` 为 0.15 m。车头正对墙面时，车体中心目标距墙为 0.25 m。斜对墙时按现有叉宽投影取较近的叉尖。法向停车容差为 5 mm，横向按叉口中线对准标签，容差为 3.5 cm。实际间距需实车量尺复核。
+
+### 原巡线与推送
+
+在场地配置中将 `tag_stop_clearance_m` 设为 `null` 可使用以下巡线流程。
 
 图像回放、相机预演和实车使用同一个 Python 入口。完整任务使用配置中 `tag_id` 对应的墙标定位。
 
@@ -95,7 +103,7 @@ tools/run_collector.sh --serial DA6415777 --drive --config /path/to/vehicle.json
 ```bash
 # 单球跟随
 tools/run_collector.sh --images test/picture/*.jpg --vision onnx-ground --follow-ball
-# 完整巡线与推送
+# 默认任务，直推到墙标前停车
 tools/run_collector.sh --images test/picture/*.jpg --vision onnx-ground
 ```
 
@@ -126,7 +134,7 @@ tools/run_collector.sh --serial DA6415777 --drive --config configs/collector.roc
 | `--drive` | 启用实车轮速和编码器反馈 |
 | `--protocol` | 默认 `c26`，候选固件用 `collect1` |
 | `--port` | 串口设备，C26 默认 `ch340`，COLLECT1 默认 `/dev/ttyS4` |
-| `--follow-ball` | 只跟随单球，省略时跑完整巡线与推送 |
+| `--follow-ball` | 只跟随单球。省略时运行墙标任务，默认直推到标签前停车 |
 | `--exposure-ms`、`--gain` | 覆盖配置的手动曝光时间和增益 |
 | `--threads` | ONNX 推理线程数 |
 | `--ros-debug` | 发布 ROS 2 调试话题，可与 `--drive` 同时使用 |
@@ -257,7 +265,7 @@ ros2 bag info bags/debug-01        # 查看话题和消息数
 | `fork_forward_m`、`fork_width_m`、相机 YAML 的 `minimum_candidate_forward_m` | 0.06、0.20、0.06 m | 测车体中心到叉前缘、两杆内宽。在叉内和前方各摆一颗球。新目标的前向门限取前伸和近距门限的较大值，已锁定的球可继续靠近。 |
 | `visual_approach_speed_m_s`、`visual_standoff_m`、`push_speed_m_s` | 0.05 m/s、0.08 m、0.05 m/s | 临时遮住墙标，测叉前停车间隙。用单球验证推送速度是否会让球滚出。搜索、对准速度另由 `search_speed_m_s`、`approach_speed_m_s` 控制。单轮上限 `max_wheel_rad_s` 默认为 6 rad/s。 |
 | `push_entry_gap_m` | 0.10 m | 有墙标且车头已对准推送方向时，球心离叉前缘在此范围内可开始推送。按当前相机标定投影，球在车体原点前 0.11 m 时已越过图像下缘。用车上实拍复核开始推送前能完整看到球。 |
-| `tag_id`、`tag_size_m`、`drop_zone` | 0、0.10 m、[0.12,−0.15,0.34,0.15] m | 量标签黑框外边长和区域四界 [xmin,ymin,xmax,ymax]。X 从墙面指向场内，Y 朝标签图案右侧。用尺核对停车处的球心和前叉与墙面的余量。 |
+| `tag_id`、`tag_size_m`、`drop_zone` | 0、0.10 m、[0.12,−0.15,0.34,0.15] m | 量标签黑框外边长和巡线投放区四界 [xmin,ymin,xmax,ymax]。X 从墙面指向场内，Y 朝正对墙面时的右侧。用尺核对停车处的球心和前叉与墙面的余量。 |
 | `lane_starts`、`lane_end_x_m` | 两条路段远端 X 为 1.10 m，Y 为 ±0.25 m，近端 X 为 0.40 m | 按实地净空和相机有效视宽调整。第二条从近端往远端扫。换道前核对相邻两路能覆盖两路之间的球，倒退路段需保持净空。 |
 | `reverse_m`、`turn_direction`、`turn_timeout_s` | 0.20 m、1、10 s | 先量后退至前叉离开球堆所需距离，再对地面直角线量实际转角。1 为左转，−1 为右转。软件进入目标角 0.05 rad（约 2.9°）内时停车。若超时，先查轮序、计数和打滑。 |
 | 相机 YAML 的 `camera_matrix`、`distortion_coefficients`、`camera_to_chassis` | 1440×1080，光心高 0.10 m，安装角均为 0° | 核对工作画幅，量相机相对车体中心的位置和俯角。在前方 0.25、0.50、1.00 m 和左右偏移处摆球，逐点比较输出的前向、左向坐标。 |

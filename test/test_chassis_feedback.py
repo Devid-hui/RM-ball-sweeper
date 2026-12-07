@@ -68,7 +68,8 @@ class ChassisFeedbackTest(unittest.TestCase):
 
     def test_c26_cli_completes_delivery_and_resumes_lane_using_encoder_turns(self):
         config = load_config(ROOT / "configs/collector.json", False)
-        config.update(lane_starts=[[1.1, 0.0]], drive_calibrated=True, c26_watchdog_verified=True)
+        config.update(lane_starts=[[1.1, 0.0]], tag_stop_clearance_m=None,
+                      drive_calibrated=True, c26_watchdog_verified=True)
         stop_x = 0.23 + config["fork_forward_m"] + 0.017
         front = math.pi
         start = (1.1, 0.0, front)

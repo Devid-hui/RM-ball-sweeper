@@ -1,4 +1,4 @@
-"""按墙标坐标管理巡线、对准、推送和退回。速度使用车体坐标。"""
+"""根据墙标与球的位置计算车体速度，管理直推停车和巡线采球流程。"""
 from math import atan2, cos, dist, hypot, pi, sin
 from time import monotonic
 
@@ -9,6 +9,7 @@ STOP = (0.0, 0.0, 0.0)
 MATCH_DISTANCE_M = 0.10
 POSITION_TOLERANCE_M = 0.035
 TURN_TOLERANCE_RAD = 0.05
+TAG_STOP_TOLERANCE_M = 0.005
 
 
 def angle_error(target, current):
@@ -110,6 +111,8 @@ class Navigator:
         self.approach_misses = 0
         self.tag_match_distance = config.get("tag_match_distance_m", MATCH_DISTANCE_M)
         self.tag_loss_frames = config.get("tag_loss_frames", 3)
+        self.tag_clearance = config.get("tag_stop_clearance_m")
+        self.seen_wall = False
         xmin, ymin, xmax, ymax = config["drop_zone"]
         self.drop = ((xmin + xmax) / 2, (ymin + ymax) / 2)
         self.fork = config["fork_forward_m"]
@@ -191,7 +194,7 @@ class Navigator:
         if ball[0] < self.fork:
             self.target = None
             return STOP, "ball inside fork"
-        if inside_zone(point, self.config["drop_zone"]):
+        if self.ball_at_destination(point):
             self.target = self.visual_target = None
             self.phase = "lane_start"
             return STOP, "ball already in drop zone"
@@ -207,17 +210,9 @@ class Navigator:
         if self.phase == "search":
             low, high = sorted((start[0], end[0]))
             self.resume_point = (max(low, min(high, pose[0])), start[1])
-        candidates = self.field_candidates(pose, balls, self.minimum_forward)
-        match = self.match_target(candidates)
-        if match is not None:
-            self.target, self.visual_target = match, candidates[match]
-            self.phase, self.staging = "approach", True
-            return STOP, "target confirmed"
-        if candidates:
-            self.target = min(candidates, key=lambda point: dist(point, pose[:2]))
-            self.visual_target = candidates[self.target]
-            return STOP, "confirming target"
-        self.target = self.visual_target = None
+        selection = self.select_ball(pose, balls)
+        if selection is not None:
+            return selection
         if self.phase == "lane_start":
             return self.return_to_lane(pose)
         if dist(pose[:2], end) > POSITION_TOLERANCE_M:
@@ -239,9 +234,30 @@ class Navigator:
         candidates = {}
         for ball in balls:
             point = field_point(pose, ball)
-            if ball[0] >= minimum_forward and not inside_zone(point, self.config["drop_zone"]):
+            if ball[0] >= minimum_forward and not self.ball_at_destination(point):
                 candidates[point] = ball
         return candidates
+
+    def ball_at_destination(self, point):
+        """直推时跳过停车线靠墙一侧的球；巡线模式沿用投放区。"""
+        if self.tag_clearance is not None:
+            return point[0] <= self.tag_clearance
+        return inside_zone(point, self.config["drop_zone"])
+
+    def select_ball(self, pose, balls):
+        """连续两帧匹配同一个场地球位，交给对准阶段。"""
+        candidates = self.field_candidates(pose, balls, self.minimum_forward)
+        match = self.match_target(candidates)
+        if match is not None:
+            self.target, self.visual_target = match, candidates[match]
+            self.phase, self.staging = "approach", True
+            return STOP, "target confirmed"
+        if candidates:
+            self.target = min(candidates, key=lambda point: dist(point, pose[:2]))
+            self.visual_target = candidates[self.target]
+            return STOP, "confirming target"
+        self.target = self.visual_target = None
+        return None
 
     def match_target(self, candidates):
         if self.target is None or not candidates:
@@ -286,7 +302,8 @@ class Navigator:
     def on_approach_miss(self, pose):
         """漏检时停车，排除叉前盲区后才放弃原目标。"""
         self.approach_misses += 1
-        clearance = self.fork + self.config["visual_standoff_m"] + BALL_RADIUS_M
+        front = self.config["front_tip_forward_m"] if self.tag_clearance is not None else self.fork
+        clearance = front + self.config["visual_standoff_m"] + BALL_RADIUS_M
         too_close = self.target is None or dist(pose[:2], self.target) <= clearance
         if too_close or self.approach_misses < self.tag_loss_frames:
             return STOP, "target lost during approach"
@@ -325,6 +342,8 @@ class Navigator:
             self.no_tag_sweep_started = None
         if self.phase == "finished":
             return STOP, "finished"
+        if self.tag_clearance is not None:
+            return self.direct_to_tag(pose, balls)
         if self.phase == "turn":
             return self.turn(pose[2] if pose is not None else wheel_yaw)
         if self.phase == "return_to_lane" and pose is None:
@@ -358,3 +377,77 @@ class Navigator:
         self.turn_deadline = monotonic() + self.config["turn_timeout_s"]
         self.phase = "turn"
         return STOP, "fork cleared"
+
+    def direct_to_tag(self, pose, balls):
+        """保持车头朝向，仅用平移对球和推球。到达标签前的车头停车线即结束。"""
+        if pose is None:
+            if not self.seen_wall and balls:
+                return self.approach_by_camera(balls)
+            if self.phase not in ("approach", "engage", "push"):
+                self.target = None  # 两帧确认不能跨过丢标帧。
+            self.approach_misses = 0
+            return STOP, "wall tag unavailable"
+        self.seen_wall = True
+        tip = self.config["front_tip_forward_m"]
+        tip_x, tip_y = field_point(pose, (tip, 0.0))
+        # 斜对墙时两侧叉尖到墙距离不同，以较近一侧作为停车基准。
+        gap = tip_x - abs(sin(pose[2])) * self.config["fork_width_m"] / 2 - self.tag_clearance
+        if gap < -TAG_STOP_TOLERANCE_M:
+            self.phase = "finished"  # 越过停车线后锁存停车，避免定位抖动导致重新起步。
+            return STOP, "front inside tag clearance"
+        # 已越线时不再向墙移动。保留沿墙横移，直到车头对齐 Tag 中心。
+        wall_dx = -max(0.0, gap)
+        goal = (pose[0] + wall_dx, pose[1] - tip_y)
+        if gap <= TAG_STOP_TOLERANCE_M and abs(tip_y) <= POSITION_TOLERANCE_M:
+            if self.phase == "push":
+                self.deliveries += 1
+            self.phase = "finished"
+            return STOP, "front at tag stop"
+        if self.phase in ("visual_approach", "wait_for_tag") and self.visual_target is not None:
+            return self.reacquire_with_tag(pose, balls)
+        if self.phase == "approach":
+            candidates = self.field_candidates(pose, balls, self.fork)
+            match = self.match_target(candidates)
+            if match is None:
+                return self.on_approach_miss(pose)
+            self.approach_misses = 0
+            self.target, self.visual_target = match, candidates[match]
+            forward, left = self.visual_target
+            aligned = abs(left) <= min(self.half_mouth, POSITION_TOLERANCE_M)
+            if aligned and forward <= tip + self.config["push_entry_gap_m"]:
+                self.phase = "engage"
+                return STOP, "fork aligned"
+            # 先横移使球落在叉口内，再前进。所有平移目标都限制在停车线外。
+            advance = max(0.0, forward - tip) if aligned else 0.0
+            x, y = field_point(pose, (advance, left))
+            goal = (max(goal[0], x), y)
+            reason = "align ball for straight push"
+        elif self.phase == "engage":
+            # 能看到原球时更新接球位置；进入盲区后才沿最后确认的方向接球。
+            candidates = self.field_candidates(pose, balls, self.fork)
+            match = self.match_target(candidates)
+            if match is not None:
+                self.target, self.visual_target = match, candidates[match]
+                if abs(self.visual_target[1]) > min(self.half_mouth, POSITION_TOLERANCE_M):
+                    self.phase = "approach"
+                    return STOP, "realign visible ball"
+            dx, dy = self.target[0] - pose[0], self.target[1] - pose[1]
+            remaining = dx * cos(pose[2]) + dy * sin(pose[2]) - tip
+            if remaining > TAG_STOP_TOLERANCE_M and gap > TAG_STOP_TOLERANCE_M:
+                x, y = field_point(pose, (remaining, 0.0))
+                goal = (max(goal[0], x), y)
+                reason = "engage ball"
+            else:
+                self.phase = "push"
+                reason = "push to tag"
+        elif self.phase == "push":
+            reason = "push to tag"
+        else:
+            self.phase = "tag_approach"
+            selection = self.select_ball(pose, balls)
+            if selection is not None:
+                return selection
+            reason = "approach tag"
+        # 接近墙面沿用配置的低速；用当前航向作为参考，角速度恒为零。
+        speed = self.config["push_speed_m_s"] if self.phase in ("engage", "push") else self.config["search_speed_m_s"]
+        return drive_to(pose, goal, pose[2], speed), reason
