@@ -26,7 +26,7 @@ class ChassisFeedbackTest(unittest.TestCase):
         self.assertIn("C26", errors.getvalue())
         start.assert_not_called()
 
-    def test_follow_ball_sends_zero_positive_then_zero_over_collect1(self):
+    def test_follow_ball_sends_positive_then_zero_after_loss_timeout_over_collect1(self):
         args = SimpleNamespace(
             calibration=None, vision="hsv-diameter", follow_ball=True, images=None, serial="test",
             port="test", drive=True, protocol="collect1", frames=3, output=None,
@@ -48,17 +48,19 @@ class ChassisFeedbackTest(unittest.TestCase):
             patch("tasks.ball_collect.run.GroundProjector", return_value=ground),
             patch("tasks.ball_collect.run.HsvBallDetector", return_value=detector),
             patch.object(openrf1, "open_serial", return_value=serial),
+            patch("tasks.ball_collect.navigation.monotonic", side_effect=[100.0, 100.2, 101.3]),
             redirect_stdout(io.StringIO()) as output,
         ):
             run(args, config)
         commands = [call.args[0].split() for call in serial.write.call_args_list]
-        self.assertEqual(commands[2][:6], b"W 1 0 0 0 0".split())
+        self.assertEqual(commands[2][:2], b"W 1".split())
+        self.assertTrue(all(int(wheel) > 0 for wheel in commands[2][2:6]))
         self.assertEqual(commands[3][:2], b"W 2".split())
         self.assertTrue(all(int(wheel) > 0 for wheel in commands[3][2:6]))
         self.assertEqual(commands[4][:6], b"W 3 0 0 0 0".split())
         self.assertEqual(commands[5:], [[b"STOP"]])
         reasons = [json.loads(line)["reason"] for line in output.getvalue().splitlines()]
-        self.assertEqual(reasons, ["confirming target", "following ball", "visual target lost"])
+        self.assertEqual(reasons, ["following ball", "following ball", "no visible ball"])
 
     def test_c26_cli_completes_delivery_and_resumes_lane_using_encoder_turns(self):
         config = load_config(ROOT / "configs/collector.json", False)
@@ -101,15 +103,17 @@ class ChassisFeedbackTest(unittest.TestCase):
             replies.append(f"ENC {sample} {count} {count} {count} {count}\r\n".encode("ascii"))
         feedback = iter(replies)
         transport.read_until.side_effect = lambda size: b"cmdOk" if size == 5 else next(feedback)
+        debug = Mock()
         with tempfile.TemporaryDirectory() as directory:
             path = Path(directory) / "vehicle.json"
             path.write_text(json.dumps(config))
             with (
-                patch("sys.argv", ["collector", "--serial", "test", "--drive", "--config", str(path)]),
+                patch("sys.argv", ["collector", "--serial", "test", "--drive", "--ros-debug", "--config", str(path)]),
                 patch.dict("sys.modules", {"ball_camera": SimpleNamespace(HikCamera=Mock(return_value=camera))}),
                 patch("tasks.ball_collect.run.GroundProjector", return_value=ground),
                 patch("tasks.ball_collect.run.HsvBallDetector", return_value=detector),
                 patch("tasks.ball_collect.run.WallTag", return_value=tag),
+                patch("tasks.ball_collect.run.RosDebug", return_value=debug),
                 patch.object(openrf1, "open_serial", return_value=transport) as open_link,
                 redirect_stdout(io.StringIO()) as output,
             ):
@@ -130,6 +134,10 @@ class ChassisFeedbackTest(unittest.TestCase):
         self.assertEqual(commands[0], openrf1.FACTORY_STOP)
         self.assertEqual(commands[1:-1:2], [b"$ENC!"] * len(scene))
         self.assertEqual(commands[2 + 2 * by_reason["push ball"][0]], b"$Car:0.05,0.05,0.05,0.05!")
+        pushed = json.loads(debug.publish.call_args_list[by_reason["push ball"][0]].args[-1])
+        self.assertEqual(pushed["c26_command_sent"], "$Car:0.05,0.05,0.05,0.05!")
+        self.assertIsNotNone(pushed["encoder_abcd"])
+        debug.close.assert_called_once()
         self.assertEqual(commands[-2:], [openrf1.FACTORY_STOP] * 2)
         transport.close.assert_called_once()
 
@@ -160,7 +168,7 @@ class ChassisFeedbackTest(unittest.TestCase):
         stop = call(openrf1.FACTORY_STOP)
         query = call(b"$ENC!")
         move = call(b"$Car:0.05,0.05,0.05,0.05!")
-        self.assertEqual(transport.write.call_args_list, [stop, query, stop, query, move, stop])
+        self.assertEqual(transport.write.call_args_list, [stop, query, move, query, move, stop])
         transport.close.assert_called_once()
 
     def test_c26_rejects_frozen_encoder_sample(self):
