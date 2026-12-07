@@ -81,32 +81,106 @@ tools/run_collector.sh --serial DA6415777 --drive --config /path/to/vehicle.json
 
 加 `--follow-ball` 可先验证单球跟随。使用系统串口时传入 `--port /dev/ttyUSB0` 等实际设备并安装 pyserial。候选固件使用 `--drive --protocol collect1`，默认端口为 `/dev/ttyS4`，也可显式指定 `--port ch340`。车体速度以前进、左移、逆时针为正。
 
+## 运行命令
+
+以下命令都在项目根目录执行。`tools/run_collector.sh` 会把 `build-hik` 和项目根加入 `PYTHONPATH`，并把海康 SDK 运行库目录加入 `LD_LIBRARY_PATH`，不需要手动设置。使用其他构建目录或解释器时，设置 `BALL_COLLECTOR_BUILD_DIR` 和 `BALL_COLLECTOR_PYTHON`。
+
+无硬件的图片回放，改完代码先在这里验证决策：
+
+```bash
+# 单球跟随
+tools/run_collector.sh --images test/picture/*.jpg --vision onnx-ground --follow-ball
+# 完整巡线与推送
+tools/run_collector.sh --images test/picture/*.jpg --vision onnx-ground
+```
+
+接海康相机预演，只计算速度、不下发轮速。`--frames` 处理指定帧数后退出，省略时持续运行，按 Ctrl+C 停止：
+
+```bash
+tools/run_collector.sh --serial DA6415777 --frames 60
+tools/run_collector.sh --serial DA6415777 --vision onnx-ground --follow-ball
+```
+
+实车驱动前先架空核对四轮轮序。实车参数用板端同步的 `configs/collector.rock4d.json`，先跟随单球再跑完整任务：
+
+```bash
+tools/run_collector.sh --serial DA6415777 --drive --config configs/collector.rock4d.json --follow-ball
+tools/run_collector.sh --serial DA6415777 --drive --config configs/collector.rock4d.json
+```
+
+常用参数：
+
+| 参数 | 作用 |
+| --- | --- |
+| `--images` | 用图片回放，不能与 `--drive` 同时使用 |
+| `--serial` | 海康相机序列号 |
+| `--frames` | 处理帧数后退出 |
+| `--vision` | 覆盖配置的识球方案，`hsv-diameter` 或 `onnx-ground` |
+| `--calibration` | 相机内参和外参，默认 `configs/hikrobot_DA6415777.yaml` |
+| `--config` | 场地或实车 JSON，默认 `configs/collector.json` |
+| `--drive` | 启用实车轮速和编码器反馈 |
+| `--protocol` | 默认 `c26`，候选固件用 `collect1` |
+| `--port` | 串口设备，C26 默认 `ch340`，COLLECT1 默认 `/dev/ttyS4` |
+| `--follow-ball` | 只跟随单球，省略时跑完整巡线与推送 |
+| `--exposure-ms`、`--gain` | 覆盖配置的手动曝光时间和增益 |
+| `--threads` | ONNX 推理线程数 |
+| `--ros-debug` | 发布 ROS 2 调试话题，可与 `--drive` 同时使用 |
+| `--output` | 把每帧 JSON 行写入文件，文件不能已存在；省略时输出到终端 |
+
 ## ROS 2 与 Foxglove 调试
 
 调试配置为 `configs/collector_debug.json`，使用 ONNX YOLO，带框图默认以至多 5 Hz 发布，JPEG 质量为 70。用该配置做预演时发布速度建议。实车同时调试时，改用已验收的实车配置，指定 `--drive --ros-debug`，在 `status` 里可看 `c26_command_sent`、`encoder_abcd` 和 `encoder_sample`。`c26_command_sent` 只列已收到 C26 应答的指令。
 
-在 ROCK 4D 上打开两个终端。当前板上安装的是 ROS 2 Lyrical。两个终端都要加载 ROS 环境。运行采球程序的 Python 必须能导入 `rclpy`，并与编译 `build-hik` 时使用的 Python 版本兼容。
+### 首次环境准备
+
+当前板上安装的是 ROS 2 Lyrical。运行采球程序的 Python 必须能导入 `rclpy`，并与编译 `build-hik` 时使用的 Python 版本兼容，因此用能读取系统包的虚拟环境。下列命令每块板执行一次。
 
 ```bash
 source /opt/ros/lyrical/setup.bash
 sudo apt install "ros-${ROS_DISTRO}-foxglove-bridge"
-ros2 launch foxglove_bridge foxglove_bridge_launch.xml port:=8765
-```
-
-另一个终端进入项目根目录，使用能读取系统 ROS 依赖的 Python 环境。首次运行可创建带系统包访问权限的虚拟环境。去掉 `--follow-ball` 可预演带墙标的完整采球流程。
-
-```bash
-source /opt/ros/lyrical/setup.bash
 python3 -m venv --system-site-packages .venv-ros
 . .venv-ros/bin/activate
 python -m pip install numpy opencv-contrib-python-headless onnxruntime
 python -c "import rclpy, geometry_msgs.msg, sensor_msgs.msg"
-tools/run_collector.sh --serial DA6415777 --config configs/collector_debug.json --follow-ball
 ```
+
+`ros-${ROS_DISTRO}-foxglove-bridge` 要用到环境变量 `ROS_DISTRO`，必须先 source ROS 环境；已装过时可只执行 venv 部分。
+
+### 启动 ROS 2 桥接
+
+在 ROCK 4D 上打开两个终端，两个都要先加载 ROS 环境。终端 A 启动 bridge，`foxglove_bridge` 在 8765 端口把 ROS 2 话题转成 WebSocket：
+
+```bash
+source /opt/ros/lyrical/setup.bash
+ros2 launch foxglove_bridge foxglove_bridge_launch.xml port:=8765
+```
+
+终端 B 进入项目根目录启动采球程序，按用途三选一：
+
+```bash
+source /opt/ros/lyrical/setup.bash
+. .venv-ros/bin/activate
+cd /path/to/RM-ball-sweeper
+
+# 1. 图片回放，不接相机和串口，适合改完代码先验证调试话题
+tools/run_collector.sh --images test/picture/*.jpg --vision onnx-ground --follow-ball --ros-debug
+
+# 2. 相机预演，去掉 --follow-ball 可预演带墙标的完整流程
+tools/run_collector.sh --serial DA6415777 --config configs/collector_debug.json --follow-ball
+
+# 3. 实车同时调试，使用已验收的实车配置
+tools/run_collector.sh --serial DA6415777 --drive --config configs/collector.rock4d.json --ros-debug
+```
+
+第 1、3 种由命令行 `--ros-debug` 打开发布：程序会合并 `configs/collector_debug.json` 里的 `debug_ros2` 默认值并把 `enable` 置为 true，其余参数仍以 `--config` 指定的文件为准。第 2 种由 `configs/collector_debug.json` 自身的 `debug_ros2.enable` 打开。
 
 采球程序每次打开相机都会关闭自动曝光和自动增益，并写入手动值。可在启动命令后加 `--exposure-ms 20 --gain 8`。MVS 的 `ExposureTime` 若以微秒显示，除以 1000 再传给 `--exposure-ms`。修改后重启采球进程，并查看开头的 `HikRobot config` 日志核对请求值。
 
+### 在 Foxglove 里看图
+
 在 Mac 的 Foxglove 选择 Foxglove WebSocket，填 `ws://ROCK4D_IP:8765`。参见 [Foxglove ROS 2 连接说明](https://docs.foxglove.dev/docs/getting-started/frameworks/ros2)。
+
+`image/compressed` 用 Best Effort、depth 1 的 QoS 发布，图像面板收不到画面时把该话题的可靠性改成 Best Effort。只有存在订阅者时程序才编码 JPEG，没打开 Foxglove 时不额外占用 CPU。
 
 | ROS 2 话题，统一前缀 `/ball_collect_debug/` | 面板与内容 |
 | --- | --- |
@@ -118,6 +192,51 @@ tools/run_collector.sh --serial DA6415777 --config configs/collector_debug.json 
 画面中的 `C26 SENT` 是已收到控制板应答的指令，`C26 PREVIEW` 是预演指令。`PLAN` 显示运动学轮速限幅前的车体目标，X 为前进、Y 为左移、W 为逆时针。`yolo_fps` 按单帧检测耗时（含模型预处理和后处理）换算，整条采球链路的实际处理频率看 `loop_hz`。
 
 Foxglove Parameters 面板中，`/ball_collect_debug` 节点支持在线修改 `yolo_confidence`、`yolo_nms_iou`、`image_hz` 和 `jpeg_quality`。也可用 `ros2 param set /ball_collect_debug yolo_confidence 0.40` 验证参数更新。修改在后续帧生效，重启时从 JSON 重新读取。跟随速度、墙标尺寸和相机标定通过项目配置修改后重启。
+
+### 命令行调试
+
+采球程序运行期间，另开一个终端 source 同一份 ROS 环境，用下列命令确认发布是否正常。图片回放模式同样适用，不需要相机和车。
+
+```bash
+source /opt/ros/lyrical/setup.bash
+
+# 节点和话题是否起来
+ros2 node list                                  # 应出现 /ball_collect_debug
+ros2 topic list | grep ball_collect_debug
+
+# 一帧完整状态，看 phase、reason、velocity、wheels、balls_m、tag_pose
+ros2 topic echo /ball_collect_debug/status --once
+
+# 各话题实际频率：图像低于 image_hz、loop_hz 低于预期说明主循环被阻塞
+ros2 topic hz /ball_collect_debug/loop_hz
+ros2 topic hz /ball_collect_debug/detector_ms
+ros2 topic hz /ball_collect_debug/image/compressed --qos-reliability best_effort
+```
+
+在线调参不需要重启。取值超出范围时节点会拒绝并打印原因，`image_hz` 允许 0.5–15，`jpeg_quality` 允许 25–95，`yolo_confidence` 和 `yolo_nms_iou` 允许 0.01–1.0：
+
+```bash
+ros2 param list /ball_collect_debug
+ros2 param set /ball_collect_debug yolo_confidence 0.40
+ros2 param set /ball_collect_debug image_hz 2.0
+ros2 param set /ball_collect_debug jpeg_quality 50
+```
+
+需要事后复现时录包。先录小数据量的话题，确认要回看画面再加图像，并把 `image_hz` 降到 2 以内：
+
+```bash
+mkdir -p bags
+ros2 bag record -o bags/debug-01 \
+  /ball_collect_debug/status /ball_collect_debug/velocity_preview \
+  /ball_collect_debug/detector_ms /ball_collect_debug/yolo_fps \
+  /ball_collect_debug/loop_hz
+ros2 bag play bags/debug-01        # 回放，Foxglove 侧可直接重看
+ros2 bag info bags/debug-01        # 查看话题和消息数
+```
+
+回放前先停掉采球程序，否则同名话题上会同时出现两个发布者，画面和曲线会来回跳。
+
+加 `--output run.jsonl` 后每帧 JSON 只写入文件，终端只剩启动日志，适合一边看图一边留档；不加则状态行直接打在终端。相机曝光和增益改动要重启进程，见上一节的 `--exposure-ms` 与 `--gain`。
 
 ## 实车参数和验收
 
