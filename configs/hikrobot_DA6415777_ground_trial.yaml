@@ -1,0 +1,27 @@
+%YAML:1.0
+---
+# 2026-12-07，DA6415777 实车试装。六颗 17 mm 球摆在车体中心前 0.35 / 0.55 m，
+# 每排在中线和左右各 0.10 m。固定实测安装位置，只拟合当前原图的 fx、fy、cx、cy。
+# 畸变沿用旧配置。该文件用于预演验证，不能替代棋盘格内参标定。
+image_width: 1440
+image_height: 1080
+camera_matrix: !!opencv-matrix
+   rows: 3
+   cols: 3
+   dt: d
+   data: [1053.59, 0., 762.55,
+          0., 1071.78, 497.04,
+          0., 0., 1.]
+distortion_coefficients: !!opencv-matrix
+   rows: 1
+   cols: 5
+   dt: d
+   data: [0.04623507, -0.06477922, -0.00036205, 0.00077141, 0.00880502]
+camera_to_chassis:
+   x_m: 0.07
+   y_m: 0.
+   z_m: 0.09
+   yaw_deg: 0.
+   pitch_down_deg: 0.
+   roll_deg: 0.
+minimum_candidate_forward_m: 0.06

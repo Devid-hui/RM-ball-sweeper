@@ -1,0 +1,75 @@
+{
+  "wheel_radius_m": 0.03,
+  "wheelbase_m": 0.3,
+  "track_m": 0.2,
+  "encoder_counts_per_rev": 4680,
+  "drive_sign_abcd": [
+    1,
+    1,
+    1,
+    1
+  ],
+  "wheel_order_abcd": [
+    "fl",
+    "fr",
+    "rl",
+    "rr"
+  ],
+  "drive_calibrated": true,
+  "c26_watchdog_verified": true,
+  "c26_encoder_sign_abcd": [
+    -1,
+    1,
+    -1,
+    1
+  ],
+  "c26_command_scale": 4.0,
+  "c26_drive_speed_m_s": null,
+  "vision": "onnx-ground",
+  "hsv_lower": [
+    18,
+    45,
+    35
+  ],
+  "hsv_upper": [
+    46,
+    255,
+    255
+  ],
+  "diameter_scale": 1.0,
+  "fork_forward_m": 0.06,
+  "fork_width_m": 0.2,
+  "tag_id": 0,
+  "tag_size_m": 0.1,
+  "drop_zone": [
+    0.12,
+    -0.15,
+    0.34,
+    0.15
+  ],
+  "lane_starts": [
+    [
+      1.1,
+      -0.25
+    ],
+    [
+      1.1,
+      0.25
+    ]
+  ],
+  "lane_end_x_m": 0.4,
+  "search_speed_m_s": 0.08,
+  "approach_speed_m_s": 0.57,
+  "visual_approach_speed_m_s": 0.54,
+  "visual_standoff_m": 0.08,
+  "push_entry_gap_m": 0.1,
+  "push_speed_m_s": 0.05,
+  "reverse_m": 0.2,
+  "turn_direction": 1,
+  "turn_timeout_s": 10.0,
+  "max_wheel_rad_s": 3.666666666666667,
+  "max_frame_age_s": 0.6,
+  "camera_startup_timeout_s": 8.0,
+  "run_limit_s": 3600.0,
+  "max_deliveries": 5
+}

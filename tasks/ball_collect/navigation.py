@@ -92,9 +92,16 @@ class BallFollower:
 
 
 class Navigator:
-    def __init__(self, config, minimum_candidate_forward_m=0.0, *, search_speed_m_s=None):
+    def __init__(self, config, minimum_candidate_forward_m=0.0, *, search_speed_m_s=None,
+                 collect_speed_m_s=None, slow_distance_m=None):
         self.config = config
         self.search_speed_m_s = config["search_speed_m_s"] if search_speed_m_s is None else search_speed_m_s
+        self.no_tag_search_speed_m_s = config.get("no_tag_search_speed_m_s", self.search_speed_m_s)
+        self.no_tag_sweep_amplitude = config.get("no_tag_sweep_amplitude_m", 0.10)
+        self.no_tag_sweep_period = config.get("no_tag_sweep_period_s", 6.0)
+        self.no_tag_sweep_started = None
+        self.collect_speed_m_s = config["push_speed_m_s"] if collect_speed_m_s is None else collect_speed_m_s
+        self.slow_distance_m = slow_distance_m
         self.phase = "lane_start"
         self.lane = 0
         self.deliveries = 0
@@ -119,14 +126,29 @@ class Navigator:
         far = (far_x, y)
         return (far, near) if self.lane % 2 == 0 else (near, far)
 
+    def sweep_without_tag(self):
+        now = monotonic()
+        if self.no_tag_sweep_started is None:
+            self.no_tag_sweep_started = now
+        elapsed = (now - self.no_tag_sweep_started) % self.no_tag_sweep_period
+        phase = 2 * pi * (elapsed / self.no_tag_sweep_period)
+        # Differentiate the sinusoidal lateral displacement to set sideways speed.
+        lateral_speed = (self.no_tag_sweep_amplitude * 2 * pi / self.no_tag_sweep_period) * cos(phase)
+        return self.no_tag_search_speed_m_s, lateral_speed, 0.0
+
     def approach_by_camera(self, pose, balls):
         if self.phase in ("visual_approach", "wait_for_tag") and (pose is None or not balls):
             self.target = None  # 墙标或球丢失，重新确认场地坐标。
         if self.visual_target is None:
             balls = [ball for ball in balls if ball[0] >= self.minimum_forward]
         if not balls:
+            if pose is None and self.phase in ("lane_start", "search"):
+                return self.sweep_without_tag(), "searching forward without wall tag"
+            if pose is None and self.phase in ("visual_approach", "wait_for_tag"):
+                return self.sweep_without_tag(), "advancing after ball loss without wall tag"
             return STOP, "no visible ball"
 
+        self.no_tag_sweep_started = None
         reference = self.visual_target or (0.0, 0.0)
         ball = min(balls, key=lambda point: dist(point, reference))
         if self.visual_target is not None and dist(ball, reference) > MATCH_DISTANCE_M:
@@ -225,7 +247,12 @@ class Navigator:
         else:
             self.staging = False
         point = (match[0] - behind * ux - offset * uy, match[1] - behind * uy + offset * ux)
-        return drive_to(pose, point, heading, self.config["approach_speed_m_s"]), "approach ball"
+        speed = self.config["approach_speed_m_s"]
+        if self.slow_distance_m is not None:
+            proximity = (hypot(forward, lateral) - self.slow_distance_m) / self.slow_distance_m
+            fraction = max(0.0, min(1.0, proximity))
+            speed = self.collect_speed_m_s + (speed - self.collect_speed_m_s) * fraction
+        return drive_to(pose, point, heading, speed), "approach ball"
 
     def on_approach_miss(self, pose):
         self.approach_misses += 1
@@ -248,7 +275,7 @@ class Navigator:
             self.release = (pose[0] - self.config["reverse_m"] * ux, pose[1] - self.config["reverse_m"] * uy)
             self.phase = "reverse"
             return STOP, "drop-off reached"
-        return drive_to(pose, stop, self.heading, self.config["push_speed_m_s"]), "push ball"
+        return drive_to(pose, stop, self.heading, self.collect_speed_m_s), "push ball"
 
     def turn(self, yaw):
         if monotonic() >= self.turn_deadline:
@@ -265,6 +292,8 @@ class Navigator:
         return STOP, "quarter turn complete"
 
     def step(self, pose, balls, *, wheel_yaw=None):
+        if pose is not None:
+            self.no_tag_sweep_started = None
         if self.phase == "finished":
             return STOP, "finished"
         if self.phase == "turn":

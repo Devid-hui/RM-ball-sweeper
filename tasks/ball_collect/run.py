@@ -25,6 +25,12 @@ from tasks.ball_detect.hsv import HsvBallDetector
 
 ROOT = Path(__file__).resolve().parents[2]
 BALL_LOSS_REASONS = ("visual target lost", "no visible ball", "ball lost, continuing forward")
+C26_MISSION_DEFAULTS = {
+    "c26_mission_search_speed_m_s": 0.575,
+    "c26_mission_approach_speed_m_s": 0.30,
+    "c26_mission_collect_speed_m_s": 0.20,
+    "c26_mission_slow_distance_m": 0.30,
+}
 
 
 def load_config(path, live, protocol="collect1"):
@@ -39,9 +45,20 @@ def load_config(path, live, protocol="collect1"):
                 "run_limit_s", "turn_timeout_s", "diameter_scale", "c26_command_scale"):
         if not isfinite(config[key]) or config[key] <= 0:
             raise ValueError(f"{key} 须为正数")
+    for key in ("no_tag_search_speed_m_s", "no_tag_sweep_amplitude_m", "no_tag_sweep_period_s"):
+        value = config.get(key, 1.0)
+        if type(value) not in (int, float) or not isfinite(value) or value <= 0:
+            raise ValueError(f"{key} 须为正数")
     speed = config.get("c26_drive_speed_m_s")
     if speed is not None and (not isfinite(speed) or speed <= 0):
         raise ValueError("c26_drive_speed_m_s 须为正数")
+    for key, default in C26_MISSION_DEFAULTS.items():
+        value = config.setdefault(key, default)
+        if not isinstance(value, (float, int)) or isinstance(value, bool) or not isfinite(value) or value <= 0:
+            raise ValueError(f"{key} 须为正数")
+    if not (config["c26_mission_collect_speed_m_s"] <= config["c26_mission_approach_speed_m_s"]
+            <= config["c26_mission_search_speed_m_s"]):
+        raise ValueError("C26 完整任务速度须满足 收集速度 ≤ 接近速度 ≤ 巡线速度")
     midpoint_speed = config.get("c26_loss_mid_speed_m_s", 0.20)
     if not isfinite(midpoint_speed) or midpoint_speed <= 0:
         raise ValueError("c26_loss_mid_speed_m_s 须为正数")
@@ -168,7 +185,16 @@ def run(args, config):
     from ball_chassis import Mecanum
 
     c26_speed = config.get("c26_drive_speed_m_s") if args.protocol == "c26" else None
-    if c26_speed is not None:
+    visual_wheel_limit = config["max_wheel_rad_s"]
+    mission_search_speed = collect_speed = slow_distance = None
+    if args.protocol == "c26" and not args.follow_ball:
+        mission_search_speed = config["c26_mission_search_speed_m_s"]
+        collect_speed = config["c26_mission_collect_speed_m_s"]
+        slow_distance = config["c26_mission_slow_distance_m"]
+        config = dict(config, approach_speed_m_s=config["c26_mission_approach_speed_m_s"],
+                      max_wheel_rad_s=max(config["max_wheel_rad_s"],
+                                          mission_search_speed / config["wheel_radius_m"]))
+    elif c26_speed is not None:
         # 只把巡线和对准提速到实车速度。视觉接近和推送保持配置文件里的低速，
         # 否则 8 cm 停车间隙和叉口推送会在高速下一帧冲过去。
         config = dict(config, search_speed_m_s=c26_speed, approach_speed_m_s=c26_speed,
@@ -189,7 +215,9 @@ def run(args, config):
     if args.follow_ball:
         follower = BallFollower(config, ground.minimum_candidate_forward_m)
     else:
-        navigator = Navigator(config, ground.minimum_candidate_forward_m)
+        navigator = Navigator(config, ground.minimum_candidate_forward_m,
+                              search_speed_m_s=mission_search_speed,
+                              collect_speed_m_s=collect_speed, slow_distance_m=slow_distance)
         tag = WallTag(ground, config["tag_id"], config["tag_size_m"])
     mecanum = Mecanum(config["wheel_radius_m"], config["wheelbase_m"], config["track_m"])
 
@@ -278,7 +306,9 @@ def run(args, config):
             else:
                 velocity, reason = navigator.step(pose, balls, wheel_yaw=wheel_yaw)
                 phase, releases = navigator.phase, navigator.deliveries
-            wheels = mecanum.inverse(velocity, config["max_wheel_rad_s"])
+            # Camera-only approach keeps the configured wheel limit even when patrol uses a higher limit.
+            wheel_limit = visual_wheel_limit if reason == "approach by camera" else config["max_wheel_rad_s"]
+            wheels = mecanum.inverse(velocity, wheel_limit)
             last_follow_speed = max(0.0, mecanum.forward(wheels)[0]) if reason == "following ball" else 0.0
             age_ms = frame_age_ms(received_ns, config["max_frame_age_s"])
             if chassis is not None:
