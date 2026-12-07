@@ -12,7 +12,9 @@ from pathlib import Path
 
 import cv2
 
+from tasks.ball_collect.cycle import CYCLE_DEFAULTS, CycleNavigator
 from tasks.ball_collect.navigation import STOP, BallFollower, Navigator, fast_follow_velocity
+from tasks.ball_collect.odometry import RoundFrame
 from tasks.ball_collect.openrf1 import (
     C26, ENCODER_SIGN_ABCD, LEGACY_CHANNEL_ORDER, WHEEL_ORDER, OpenRF1, WheelHeading, c26_command,
 )
@@ -49,6 +51,15 @@ def load_config(path, live, protocol="collect1"):
         value = config.get(key, 1.0)
         if type(value) not in (int, float) or not isfinite(value) or value <= 0:
             raise ValueError(f"{key} 须为正数")
+    for key, default in CYCLE_DEFAULTS.items():
+        value = config.setdefault(key, default)
+        if type(value) not in (int, float) or not isfinite(value) or value <= 0:
+            raise ValueError(f"{key} 须为正数")
+    rounds = config.setdefault("cycle_rounds", 5)
+    if type(rounds) is not int or rounds < 1:
+        raise ValueError("cycle_rounds 须为正整数")
+    if config.setdefault("mission", "lane") not in ("lane", "cycle"):
+        raise ValueError("mission 须为 lane 或 cycle")
     speed = config.get("c26_drive_speed_m_s")
     if speed is not None and (not isfinite(speed) or speed <= 0):
         raise ValueError("c26_drive_speed_m_s 须为正数")
@@ -211,13 +222,21 @@ def run(args, config):
         locate = ground.position
     else:
         raise ValueError(f"未知的 vision 配置 {vision!r}")
-    follower = navigator = tag = None
+    mission = getattr(args, "mission_mode", None) or config.get("mission", "lane")
+    follower = navigator = cycle_navigator = tag = None
+    round_frame = None
     if args.follow_ball:
         follower = BallFollower(config, ground.minimum_candidate_forward_m)
     else:
-        navigator = Navigator(config, ground.minimum_candidate_forward_m,
-                              search_speed_m_s=mission_search_speed,
-                              collect_speed_m_s=collect_speed, slow_distance_m=slow_distance)
+        if mission == "cycle":
+            cycle_navigator = CycleNavigator(
+                config, ground.minimum_candidate_forward_m,
+                search_speed_m_s=mission_search_speed, collect_speed_m_s=collect_speed)
+            round_frame = RoundFrame()
+        else:
+            navigator = Navigator(config, ground.minimum_candidate_forward_m,
+                                  search_speed_m_s=mission_search_speed,
+                                  collect_speed_m_s=collect_speed, slow_distance_m=slow_distance)
         tag = WallTag(ground, config["tag_id"], config["tag_size_m"])
     mecanum = Mecanum(config["wheel_radius_m"], config["wheelbase_m"], config["track_m"])
 
@@ -276,10 +295,19 @@ def run(args, config):
                 boxes, scores, detector_ms = detect_frame(detector, image)
             positions = [locate(box) for box in boxes]
             balls = [(point["x_m"], point["y_m"]) for point in positions if point is not None]
-            pose = tag.pose(image) if tag is not None else None
-            wheel_yaw = None
+            sight = None
+            if cycle_navigator is not None:
+                sight = tag.sight(image) if tag is not None else None
+                pose = None if sight is None else (
+                    sight["wall_distance_m"], sight["along_m"], sight["yaw"])
+            else:
+                pose = tag.pose(image) if tag is not None else None
+            wheel_yaw = delta = None
             if heading is not None:
-                wheel_yaw = heading.update(counts, pose[2] if pose is not None else None, sampled_at)
+                tag_yaw = None if pose is None else pose[2]
+                delta, wheel_yaw = heading.advance(counts, tag_yaw, sampled_at)
+            if cycle_navigator is not None:
+                round_frame.step(sight, delta)
             loss_elapsed = None
             if follower is not None:
                 phase, releases = "follow_ball", 0
@@ -303,6 +331,9 @@ def run(args, config):
                         velocity = fast_follow_velocity(follower.target, follower.stop_forward, c26_speed)
                     elif reason in BALL_LOSS_REASONS:
                         velocity = STOP
+            elif cycle_navigator is not None:
+                velocity, reason = cycle_navigator.step(round_frame, balls, sight)
+                phase, releases = cycle_navigator.phase, cycle_navigator.rounds
             else:
                 velocity, reason = navigator.step(pose, balls, wheel_yaw=wheel_yaw)
                 phase, releases = navigator.phase, navigator.deliveries
@@ -318,6 +349,13 @@ def run(args, config):
             status = json.dumps(dict(frame=number, vision=vision, detections=len(boxes), balls_m=balls, tag_pose=pose,
                                      phase=phase, reason=reason, velocity=velocity, wheels=wheels,
                                      loss_elapsed_s=loss_elapsed,
+                                     cycle=None if cycle_navigator is None else dict(
+                                         anchored=round_frame.anchored,
+                                         wall_distance_m=round_frame.wall_distance_m if round_frame.anchored else None,
+                                         pose=round_frame.pose if round_frame.anchored else None,
+                                         tip_wall_m=(cycle_navigator.fork_tip_wall_distances(round_frame)
+                                                     if round_frame.anchored else None),
+                                         rounds=cycle_navigator.rounds),
                                      factory_car_preview=c26_command(wheels, config) if chassis is None else None,
                                      c26_command_sent=c26_command(wheels, config) if use_c26 else None,
                                      encoder_abcd=counts, encoder_sample=sampled_at if use_c26 else None,
@@ -343,6 +381,8 @@ def main():
     mode = parser.add_mutually_exclusive_group()
     mode.add_argument("--mission", action="store_true", help="兼容原有命令，默认使用完整任务逻辑")
     mode.add_argument("--follow-ball", action="store_true", help="仅用相机跟随球，到前叉预留距离即停车")
+    parser.add_argument("--mission-mode", choices=["lane", "cycle"],
+                        help="任务模式：lane 为车道巡线，cycle 为墙标加编码器的五轮循环")
     parser.add_argument("--port", help="串口设备或 ch340（默认 C26: ch340，COLLECT1: /dev/ttyS4）")
     parser.add_argument("--config", type=Path, default=ROOT / "configs/collector.json")
     parser.add_argument("--calibration", type=Path, default=ROOT / "configs/hikrobot_DA6415777.yaml")

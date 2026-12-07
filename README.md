@@ -83,6 +83,25 @@ tools/run_collector.sh --serial DA6415777 --drive --config /path/to/vehicle.json
 
 加 `--follow-ball` 可先验证单球跟随。使用系统串口时传入 `--port /dev/ttyUSB0` 等实际设备并安装 pyserial。候选固件使用 `--drive --protocol collect1`，默认端口为 `/dev/ttyS4`，也可显式指定 `--port ch340`。车体速度以前进、左移、逆时针为正。
 
+### 五轮循环与编码器里程计
+
+`--mission-mode cycle` 用墙标建立每轮的定位基准，用四轮编码器估计追球过程中的车位，按五轮循环运行：
+
+1. 起步先原地摆头找指定 ID 的墙标。之前见过墙标时先朝估计方向转，否则左右摆头。摆头超时仍无球无标且墙距足够时，低速前进并周期性左右平移。
+2. 首次可靠识别到墙标时，以当时车体中心为本轮原点，由标签黑框边长与四角像素解出墙距、沿墙坐标和墙面法向。之后每帧把四轮计数差按当时的航向换算成位移并累加，重新看到墙标时直接校正车位。
+3. 有球时优先追球：先按车到球的距离选目标，距离落在同一近距区间（`cycle_ball_band_m`）时优先附近球更多的候选（`cycle_neighbor_radius_m`）。无球时继续前进搜索，靠墙且无球时改为保持墙距沿墙搜索。墙标接近画面边缘时减小横移并小幅转回。
+4. 车体中心到达回找距离 `cycle_tag_return_distance_m`（默认 0.40 m）后减速。短暂丢标先减速停住，再按里程计预测的方向转回找标。球进前叉且墙标可靠后朝墙标低速推送，推送途中丢标暂停平移。
+5. 叉尖墙距到达 `cycle_fork_tip_wall_distance_m`（默认 0.10 m，按当前朝向取两侧较小值）后连续零速 `cycle_dwell_s`（1.0 s）。前四轮以停车位置为基准倒车，垂直墙距增加满 `cycle_retreat_wall_gain_m`（1.00 m）后重新建立坐标系开始下一轮；第五轮停满后结束。倒车丢标同样暂停平移，恢复后继续计程。
+
+```bash
+# 图片回放，只算速度
+tools/run_collector.sh --images test/picture/*.jpg --mission-mode cycle
+# 实车
+tools/run_collector.sh --serial DA6415777 --drive --config /path/to/vehicle.json --mission-mode cycle
+```
+
+日志里的 `cycle` 字段给出本轮车位、垂直墙距、两侧叉尖墙距和已完成轮数。调试点按顺序来：先核对里程计（直行、横移、原地转向的估计值与实测值，重点看横移方向和转角符号），再测丢标回找，然后跑一轮闭环量实际停车间距、零速持续时间和倒车距离，最后连跑五轮确认轮数只增一次。参数默认值见 `configs/collector.json` 的 `cycle_*` 字段，也可以把 `mission` 直接设为 `cycle`。`tag_size_m` 使用前要量实际黑框外边长。
+
 ## 运行命令
 
 以下命令都在项目根目录执行。`tools/run_collector.sh` 会把 `build-hik` 和项目根加入 `PYTHONPATH`，并把海康 SDK 运行库目录加入 `LD_LIBRARY_PATH`，不需要手动设置。使用其他构建目录或解释器时，设置 `BALL_COLLECTOR_BUILD_DIR` 和 `BALL_COLLECTOR_PYTHON`。
@@ -124,6 +143,7 @@ tools/run_collector.sh --serial DA6415777 --drive --config configs/collector.roc
 | `--protocol` | 默认 `c26`，候选固件用 `collect1` |
 | `--port` | 串口设备，C26 默认 `ch340`，COLLECT1 默认 `/dev/ttyS4` |
 | `--follow-ball` | 只跟随单球，省略时跑完整巡线与推送 |
+| `--mission-mode` | `lane` 为车道巡线，`cycle` 为墙标加编码器的五轮循环，省略时取配置中的 `mission` |
 | `--exposure-ms`、`--gain` | 覆盖配置的手动曝光时间和增益 |
 | `--threads` | ONNX 推理线程数 |
 | `--ros-debug` | 发布 ROS 2 调试话题，可与 `--drive` 同时使用 |
