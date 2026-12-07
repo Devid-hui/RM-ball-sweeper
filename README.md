@@ -2,6 +2,8 @@
 
 将 RoboMaster 比赛场地中遗留的 17 mm 小弹丸进行自动追踪和清扫
 
+编译、运行、ROS 2 搭桥和调试的完整命令见 [BUILD_AND_RUN.md](BUILD_AND_RUN.md)。
+
 ## 工程结构
 
 ```text
