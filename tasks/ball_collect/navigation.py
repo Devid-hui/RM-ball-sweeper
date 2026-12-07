@@ -620,12 +620,12 @@ class Navigator:
         if self.phase == "push" and self.push_engaged:
             # 已对准并开始推送：丢标后继续沿原方向推，不收球也不转向。
             return self.collect_without_tag(balls)
-        if self.phase == "push" or self.pending_push:
-            # 球已到叉前但还没拿到标签：按最后目击方位找标签。
-            return self.recover_tag(wheel_yaw, now)
         if balls:
-            # 球还在视野里：接球不需要标签，继续按相机坐标接近。
+            # 球优先：只要球还在视野里就继续追，标签丢了不影响。
             return self.approach_by_camera(balls)
+        if self.phase == "push" or self.pending_push:
+            # 看不到球才处理标签：球已到叉前，按最后目击方位找标签。
+            return self.recover_tag(wheel_yaw, now)
         if self.visual_target is not None:
             self.approach_misses += 1
             near = self.config["front_tip_forward_m"] + self.config["push_entry_gap_m"]
