@@ -336,7 +336,10 @@ def run(args, config):
                     if tag_view_limited and velocity == STOP:
                         if reason == "search across wall":
                             navigator.next_wall_search_direction()
-                        reason = "holding wall tag in view"
+                            reason = "holding wall tag in view"
+                        else:
+                            # 停车后标签不会自己回到画面中间，必须反向平移脱离。
+                            velocity, reason = navigator.escape_tag_view(pose)
             # Camera-only approach keeps the configured wheel limit even when patrol uses a higher limit.
             wheel_limit = visual_wheel_limit if reason == "approach by camera" else config["max_wheel_rad_s"]
             wheels = mecanum.inverse(velocity, wheel_limit)

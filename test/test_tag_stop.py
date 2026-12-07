@@ -75,6 +75,23 @@ class TagStopTest(unittest.TestCase):
             reason = nav.step(None, [], wheel_yaw=math.pi)[1]
             self.assertEqual(reason, "tag lost, resuming patrol")
 
+    def test_escape_tag_view_moves_away_from_tag_side(self):
+        config = json.loads((ROOT / "configs/collector.json").read_text())
+        nav = Navigator(config)
+        nav.last_tag_pose = (0.50, 0.10, math.pi)  # 标签在左侧，快要从画面左边滑出。
+        velocity, reason = nav.escape_tag_view((0.50, 0.0, math.pi))
+        self.assertEqual(reason, "back off to keep tag in view")
+        self.assertLess(velocity[1], 0)            # 向右平移，把标签拉回中间。
+
+    def test_empty_vehicle_turns_back_to_last_tag_side(self):
+        config = json.loads((ROOT / "configs/collector.json").read_text())
+        nav = Navigator(config)
+        nav.step((0.90, 0.0, math.pi), [])         # 先看到标签，记下方位。
+        self.assertIsNotNone(nav.last_tag_pose)
+        velocity, reason = nav.step(None, [], wheel_yaw=math.pi)
+        self.assertEqual(reason, "turn back to last tag side")
+        self.assertNotEqual(velocity[2], 0)
+
     def test_blind_push_stops_at_configured_limit(self):
         config = json.loads((ROOT / "configs/collector.json").read_text())
         config["blind_push_max_m"] = 0.05

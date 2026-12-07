@@ -641,9 +641,17 @@ class Navigator:
                                     self.config["approach_speed_m_s"])
                 return velocity, "approach ball without tag"
         if self.wall_gap is not None:
-            # 没有球可接时不要盲走，停在原地等标签回来。
+            if self.last_tag_pose is not None:
+                # 空车丢标：朝最后目击侧转回，转满上限再放弃回巡逻。
+                return self.recover_tag(wheel_yaw, now)
             return STOP, "wall tag unavailable"
         return self.approach_by_camera(balls)
+
+    def escape_tag_view(self, pose):
+        """标签将要滑出画面时，朝相反方向平移，把它拉回画面中间。"""
+        side = 1 if (self.last_tag_pose is not None and self.last_tag_pose[1] >= 0) else -1
+        speed = abs(self.config["search_speed_m_s"])
+        return (0.0, -side * speed, 0.0), "back off to keep tag in view"
 
     def recover_tag(self, wheel_yaw, now):
         """球进叉后丢标：朝最后目击一侧转回，累计不超过配置上限。"""
