@@ -2,7 +2,7 @@
   "wheel_radius_m": 0.03,
   "wheelbase_m": 0.30,
   "track_m": 0.20,
-  "turn_scale": 1.82,
+  "turn_scale": 1.72,
   "encoder_counts_per_rev": 4680,
   "drive_sign_abcd": [1, 1, 1, 1],
   "wheel_order_abcd": ["fl", "fr", "rl", "rr"],
