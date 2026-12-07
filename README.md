@@ -44,6 +44,10 @@ BALL_COLLECTOR_BUILD_DIR="$PWD/build-collector" tools/run_collector.sh \
 
 每推完一波按 `tag_wave_retreat_m` 后退出下一波的位置，车体中心距墙为 `tag_stop_clearance_m + front_tip_forward_m + tag_wave_retreat_m`，默认约 1.25 m。后退速度取 `collect_speed_m_s`。场地坐标离墙小于 `tag_stop_clearance_m` 的球视为已入区，不再锁定，避免把刚推过去的球当成新目标。两路横向扫完仍无球才结束，`max_deliveries` 是推送次数的硬上限。
 
+球是主目标，标签只用于最后对准。巡逻和接球都不要求标签，球到叉前才按最后目击方位找标签：朝最后看到的一侧转回，累计不超过 `tag_recover_max_deg`（默认 60°，角速度 `tag_recover_speed_rad_s`）。转满仍看不到就原地停 `tag_recover_pause_s`（默认 1 秒）再回巡逻，球可能还卡在叉里，下次会重新接。
+
+推送途中丢标不停车，按最后朝向继续推，每帧用走过的行程扣减 `wall_gap`，并受 `blind_push_max_m`（默认 0.30 m）限制；预算或盲推额度用完才停。标签重现时立即回到正常对准流程重新算间距。
+
 ### 原巡线与推送
 
 在场地配置中将 `tag_stop_clearance_m` 设为 `null` 可使用以下巡线流程。

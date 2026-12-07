@@ -1,5 +1,5 @@
 """根据墙标与球的位置计算车体速度，管理直推停车和巡线采球流程。"""
-from math import atan2, cos, dist, hypot, pi, sin
+from math import atan2, cos, dist, hypot, pi, radians, sin
 from time import monotonic
 
 from tasks.ball_detect.ground_position import BALL_RADIUS_M
@@ -131,6 +131,15 @@ class Navigator:
         self.tag_wave_retreat_speed_m_s = config.get("tag_wave_retreat_speed_m_s",
                                                      self.collect_speed_m_s)
         self.lanes_swept = 0
+        # 丢标恢复：记住最后目击方位，朝该侧回搜，超出上限就放弃回巡逻。
+        self.last_tag_pose = None
+        self.pending_push = False
+        self.push_engaged = False  # True 表示已由标签对准进入推送，丢标后继续盲推。
+        self.tag_recover_started = None
+        self.tag_recover_from_yaw = None
+        self.tag_recover_target = None
+        self.give_up_until = None
+        self.blind_push_m = 0.0
 
     def lane_endpoints(self):
         far_x, y = self.config["lane_starts"][self.lane]
@@ -187,7 +196,9 @@ class Navigator:
                 return STOP, "ball behind fork"
             if aligned and remaining <= TAG_STOP_TOLERANCE_M:
                 if tracked:
+                    # 纯视觉接到球：先按最后目击方位找标签，找到再进入推送。
                     self.phase = "push"
+                    self.push_engaged = False
                     return STOP, "ball at fork, waiting for wall tag"
                 return STOP, "confirming ball at fork"
             error = (max(remaining, 0.0) if aligned else 0.0, ball[1])
@@ -419,7 +430,8 @@ class Navigator:
                     if self.wall_gap is not None:
                         # 丢标后按指令平移总路程扣减最后实测余量，直到墙标重新定位。
                         self.wall_gap -= travel
-                    velocity, reason = self.collect_without_tag(balls)
+                    self.blind_push_m += travel
+                    velocity, reason = self.without_tag(balls, wheel_yaw)
                     speed = hypot(*velocity[:2])
                     if self.wall_gap is not None and speed:
                         budget = self.wall_gap if self.wall_gap > TAG_STOP_TOLERANCE_M else 0.0
@@ -428,6 +440,10 @@ class Navigator:
                         if scale == 0:
                             reason = "waiting for wall clearance"
             else:
+                self.last_tag_pose = pose
+                self.tag_recover_started = None
+                self.give_up_until = None
+                self.blind_push_m = 0.0
                 velocity, reason = self.direct_to_tag(pose, balls)
             self.last_speed, self.last_motion_at = hypot(*velocity[:2]), now
             return velocity, reason
@@ -566,6 +582,9 @@ class Navigator:
                 reason = "engage ball"
             else:
                 self.phase = "push"
+                self.push_engaged = True
+                self.heading = pose[2]  # 记录推送方向，丢标后按此盲推。
+                self.pending_push = False
         if self.phase == "push":
             if gap < -TAG_STOP_TOLERANCE_M:
                 self.phase = "finished"  # 带球越线后锁存停车，避免定位抖动导致重新起步。
@@ -584,10 +603,79 @@ class Navigator:
         speed = self.config["push_speed_m_s"] if self.phase in ("engage", "push") else self.config["search_speed_m_s"]
         return drive_to(pose, goal, pose[2], speed), reason
 
+    def without_tag(self, balls, wheel_yaw):
+        """丢标后按球优先处理：接球阶段继续相机接球，球进叉后才搜标。"""
+        now = monotonic()
+        if self.give_up_until is not None:
+            # 回搜失败后原地停一会儿再回巡逻，避免球卡在叉里反复触发。
+            if now < self.give_up_until:
+                return STOP, "tag lost, pausing"
+            self.give_up_until = None
+            self.tag_recover_started = None
+            self.target = self.visual_target = None
+            self.pending_push = False
+            self.blind_push_m = 0.0
+            self.phase = "lane_start"
+            return STOP, "tag lost, resuming patrol"
+        if self.phase == "push" and self.push_engaged:
+            # 已对准并开始推送：丢标后继续沿原方向推，不收球也不转向。
+            return self.collect_without_tag(balls)
+        if self.phase == "push" or self.pending_push:
+            # 球已到叉前但还没拿到标签：按最后目击方位找标签。
+            return self.recover_tag(wheel_yaw, now)
+        if balls:
+            # 球还在视野里：接球不需要标签，继续按相机坐标接近。
+            return self.approach_by_camera(balls)
+        if self.visual_target is not None:
+            self.approach_misses += 1
+            near = self.config["front_tip_forward_m"] + self.config["push_entry_gap_m"]
+            if self.visual_target[0] <= near or self.visual_range_floor <= near:
+                return STOP, "ball lost near fork"
+            if self.phase in ("approach", "engage"):
+                forward, left = self.visual_target
+                gap = forward - self.fork - self.config["visual_standoff_m"]
+                if gap <= 0.01:
+                    self.pending_push = True
+                    return STOP, "ball in fork, waiting for tag"
+                velocity = drive_to((0, 0, 0), (gap, left), 0,
+                                    self.config["approach_speed_m_s"])
+                return velocity, "approach ball without tag"
+        if self.wall_gap is not None:
+            # 没有球可接时不要盲走，停在原地等标签回来。
+            return STOP, "wall tag unavailable"
+        return self.approach_by_camera(balls)
+
+    def recover_tag(self, wheel_yaw, now):
+        """球进叉后丢标：朝最后目击一侧转回，累计不超过配置上限。"""
+        if wheel_yaw is None:
+            return STOP, "waiting for wall tag"
+        limit = radians(self.config["tag_recover_max_deg"])
+        if self.tag_recover_started is None:
+            self.tag_recover_started = now
+            self.tag_recover_from_yaw = wheel_yaw
+            side = 1 if (self.last_tag_pose is not None and self.last_tag_pose[1] >= 0) else -1
+            self.tag_recover_target = wheel_yaw + side * limit
+        turned = abs(angle_error(wheel_yaw, self.tag_recover_from_yaw))
+        if turned >= limit - TURN_TOLERANCE_RAD:
+            self.tag_recover_started = None
+            self.give_up_until = now + self.config["tag_recover_pause_s"]
+            self.pending_push = False
+            self.blind_push_m = 0.0
+            self.phase = "lane_start"
+            return STOP, "tag lost, giving up"
+        speed = self.config["tag_recover_speed_rad_s"]
+        error = angle_error(self.tag_recover_target, wheel_yaw)
+        return (0.0, 0.0, max(-speed, min(speed, turn_rate(error)))), "turn back to last tag side"
+
     def collect_without_tag(self, balls):
         """空车靠相机追踪同一颗球，接球后等待墙标。"""
         if self.phase == "push":
-            return STOP, "wall tag unavailable"
+            # 推送途中丢标：沿最后朝向继续推，靠 wall_gap 和盲推上限收尾。
+            if self.wall_gap is None or self.wall_gap <= TAG_STOP_TOLERANCE_M:
+                return STOP, "push budget exhausted"
+            if self.blind_push_m >= self.config["blind_push_max_m"]:
+                return STOP, "blind push limit"
+            return (self.config["push_speed_m_s"], 0.0, 0.0), "push without wall tag"
         if self.phase == "confirm_with_tag" or (self.phase in ("lane_start", "search") and self.target is not None):
             self.phase = "visual_approach"  # 保留原球场地位置，但丢标中断了连续确认。
         if self.visual_target is not None:

@@ -90,10 +90,16 @@ def load_config(path, live, protocol="collect1"):
     if type(distance) not in (int, float) or not isfinite(distance) or distance <= 0:
         raise ValueError("tag_match_distance_m 须为正数")
     if config["tag_stop_clearance_m"] is not None:
-        for key in ("front_tip_forward_m", "tag_stop_clearance_m", "tag_wave_retreat_m"):
+        for key in ("front_tip_forward_m", "tag_stop_clearance_m", "tag_wave_retreat_m",
+                    "tag_recover_max_deg", "tag_recover_speed_rad_s", "tag_recover_pause_s",
+                    "blind_push_max_m"):
             value = config[key]
             if type(value) not in (int, float) or not isfinite(value) or value <= 0:
                 raise ValueError(f"{key} 须为正数")
+        if not 0 < config["tag_recover_max_deg"] <= 180:
+            raise ValueError("tag_recover_max_deg 须在 0 到 180 度之间")
+    if type(config.get("ball_first", False)) is not bool:
+        raise ValueError("ball_first 须为布尔值")
     if type(config["tag_loss_frames"]) is not int or config["tag_loss_frames"] < 1:
         raise ValueError("tag_loss_frames 须为正整数")
     if type(config["max_deliveries"]) is not int or config["max_deliveries"] < 1:
@@ -231,7 +237,7 @@ def run(args, config):
         navigator = Navigator(config, ground.minimum_candidate_forward_m,
                               search_speed_m_s=mission_search_speed,
                               collect_speed_m_s=collect_speed, slow_distance_m=slow_distance,
-                              ball_first=True)
+                              ball_first=config.get("ball_first", True))
         tag = WallTag(ground, config["tag_id"], config["tag_size_m"])
     mecanum = Mecanum(config["wheel_radius_m"], config["wheelbase_m"], config["track_m"])
 

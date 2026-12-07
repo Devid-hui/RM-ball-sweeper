@@ -53,6 +53,40 @@ class TagStopTest(unittest.TestCase):
         nav.step((1.10, 0.25, math.pi), [])
         self.assertEqual(nav.phase, "finished")
 
+    def test_ball_in_fork_searches_last_tag_side_then_gives_up(self):
+        config = json.loads((ROOT / "configs/collector.json").read_text())
+        nav = Navigator(config)
+        nav.last_tag_pose = (0.50, 0.10, math.pi)  # 最后一次看到标签在左侧。
+        nav.phase = "push"
+        nav.push_engaged = False                   # 纯视觉接到球，还没拿到标签。
+        with patch("tasks.ball_collect.navigation.monotonic") as clock:
+            clock.return_value = 100.0
+            velocity, reason = nav.step(None, [], wheel_yaw=math.pi)
+            self.assertEqual(reason, "turn back to last tag side")
+            self.assertGreater(velocity[2], 0)     # 向左转回最后目击侧。
+            clock.return_value = 101.0
+            velocity, reason = nav.step(None, [], wheel_yaw=math.pi + math.radians(60))
+            self.assertEqual(reason, "tag lost, giving up")
+            self.assertEqual(nav.phase, "lane_start")
+            clock.return_value = 101.5
+            self.assertEqual(nav.step(None, [], wheel_yaw=math.pi)[0], STOP)
+            self.assertEqual(nav.tag_recover_started, None)
+            clock.return_value = 102.5
+            reason = nav.step(None, [], wheel_yaw=math.pi)[1]
+            self.assertEqual(reason, "tag lost, resuming patrol")
+
+    def test_blind_push_stops_at_configured_limit(self):
+        config = json.loads((ROOT / "configs/collector.json").read_text())
+        config["blind_push_max_m"] = 0.05
+        nav = Navigator(config)
+        nav.phase = "push"
+        nav.push_engaged = True
+        nav.wall_gap = 0.30
+        nav.blind_push_m = 0.06
+        velocity, reason = nav.step(None, [])
+        self.assertEqual(reason, "blind push limit")
+        self.assertEqual(velocity, STOP)
+
     def test_acquires_aligns_pushes_and_holds_at_ten_centimeters_from_tip(self):
         pose = (0.67, 0.04, math.pi)
         ball = [(0.29, 0.07)]
@@ -73,7 +107,10 @@ class TagStopTest(unittest.TestCase):
         self.assertEqual(self.nav.phase, "push")
         self.assertGreater(velocity[0], 0)
         self.assertEqual(velocity[2], 0)
-        self.assertEqual(self.nav.step(None, [])[0], STOP)
+        # 推送途中丢标不再停车，按最后朝向继续盲推。
+        velocity, reason = self.nav.step(None, [])
+        self.assertEqual(reason, "push without wall tag")
+        self.assertGreater(velocity[0], 0)
         self.assertGreater(self.nav.step((0.28, 0.0, math.pi), [])[0][0], 0)
         self.assertEqual(self.nav.step((0.25, 0.0, math.pi), [])[0], STOP)
         self.assertEqual(self.nav.phase, "retreat")
