@@ -100,6 +100,7 @@ class ChassisFeedbackTest(unittest.TestCase):
         detector.detect.side_effect = [([object()] if ball else [], None) for _, ball, _ in scene]
         tag = Mock()
         tag.pose.side_effect = [pose for pose, _, _ in scene]
+        tag.keep_in_view.side_effect = lambda velocity, *_args: velocity
         transport = Mock()
         replies = []
         for index, (_, _, offset) in enumerate(scene):
@@ -113,7 +114,8 @@ class ChassisFeedbackTest(unittest.TestCase):
             path = Path(directory) / "vehicle.json"
             path.write_text(json.dumps(config))
             with (
-                patch("sys.argv", ["collector", "--serial", "test", "--drive", "--ros-debug", "--config", str(path)]),
+                patch("sys.argv", ["collector", "--serial", "test", "--drive", "--ros-debug",
+                                   "--vision", "hsv-diameter", "--config", str(path)]),
                 patch.dict("sys.modules", {"ball_camera": SimpleNamespace(HikCamera=Mock(return_value=camera))}),
                 patch("tasks.ball_collect.run.GroundProjector", return_value=ground),
                 patch("tasks.ball_collect.run.HsvBallDetector", return_value=detector),
@@ -138,9 +140,11 @@ class ChassisFeedbackTest(unittest.TestCase):
         commands = [entry.args[0] for entry in transport.write.call_args_list]
         self.assertEqual(commands[0], openrf1.FACTORY_STOP)
         self.assertEqual(commands[1:-1:2], [b"$ENC!"] * len(scene))
-        self.assertEqual(commands[2 + 2 * by_reason["push ball"][0]], b"$Car:0.05,0.05,0.05,0.05!")
+        push_row = by_reason["push ball"][1]
+        expected_push = openrf1.c26_command(push_row["wheels"], config)
+        self.assertEqual(commands[2 + 2 * by_reason["push ball"][0]], expected_push.encode())
         pushed = json.loads(debug.publish.call_args_list[by_reason["push ball"][0]].args[-1])
-        self.assertEqual(pushed["c26_command_sent"], "$Car:0.05,0.05,0.05,0.05!")
+        self.assertEqual(pushed["c26_command_sent"], expected_push)
         self.assertIsNotNone(pushed["encoder_abcd"])
         debug.close.assert_called_once()
         self.assertEqual(commands[-2:], [openrf1.FACTORY_STOP] * 2)
@@ -166,13 +170,15 @@ class ChassisFeedbackTest(unittest.TestCase):
             patch("tasks.ball_collect.run.GroundProjector", return_value=ground),
             patch("tasks.ball_collect.run.HsvBallDetector", return_value=detector),
             patch.object(openrf1, "open_serial", return_value=transport),
-            redirect_stdout(io.StringIO()),
+            redirect_stdout(io.StringIO()) as output,
             self.assertRaisesRegex(RuntimeError, "cmdOk"),
         ):
             run(args, config)
         stop = call(openrf1.FACTORY_STOP)
         query = call(b"$ENC!")
-        move = call(b"$Car:0.05,0.05,0.05,0.05!")
+        rows = [json.loads(line) for line in output.getvalue().splitlines()]
+        self.assertEqual(len(rows), 1)  # 第二帧在写 command 后已抛错，只有第一帧落盘。
+        move = call(openrf1.c26_command(rows[0]["wheels"], config).encode())
         self.assertEqual(transport.write.call_args_list, [stop, query, move, query, move, stop])
         transport.close.assert_called_once()
 

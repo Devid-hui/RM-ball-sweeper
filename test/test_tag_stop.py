@@ -22,14 +22,31 @@ class TagStopTest(unittest.TestCase):
         config = json.loads((ROOT / "configs/collector.json").read_text())
         self.nav = Navigator(config)
 
-    def test_logged_start_advances_without_turn_and_waits_on_tag_loss(self):
+    def test_logged_start_moves_along_wall_without_turn_and_waits_on_tag_loss(self):
         pose = (0.672412, -0.018653, -3.054784)
         velocity, reason = self.nav.step(pose, [])
-        self.assertEqual(reason, "approach tag")
-        self.assertGreater(velocity[0], 0)
+        self.assertEqual(reason, "search across wall")
+        self.assertGreater(abs(velocity[1]), abs(velocity[0]))
         self.assertEqual(velocity[2], 0)
         self.assertEqual(self.nav.step(None, [])[0], STOP)
         self.assertEqual(self.nav.step(pose, [])[0], velocity)
+
+    def test_push_wave_retreats_and_finishes_after_sweeping_both_lanes(self):
+        config = json.loads((ROOT / "configs/collector.json").read_text())
+        nav = Navigator(config)
+        nav.phase = "push"
+        # 车头推到距墙 0.10 m 的停车线，车体中心在 0.25 m。
+        self.assertEqual(nav.step((0.25, 0.0, math.pi), [])[0], STOP)
+        self.assertEqual(nav.phase, "retreat")
+        self.assertEqual(nav.deliveries, 1)
+        # 退到车体中心距墙约 1.25 m 后重新扫墙。
+        self.assertEqual(nav.step((1.25, 0.0, math.pi), [])[0], STOP)
+        self.assertEqual(nav.phase, "search")
+        # 两条路都扫过仍无球，任务结束。
+        nav.step((1.25, -0.25, math.pi), [])
+        self.assertEqual(nav.lanes_swept, 1)
+        nav.step((1.25, 0.25, math.pi), [])
+        self.assertEqual(nav.phase, "finished")
 
     def test_acquires_aligns_pushes_and_holds_at_ten_centimeters_from_tip(self):
         pose = (0.67, 0.04, math.pi)
@@ -54,8 +71,11 @@ class TagStopTest(unittest.TestCase):
         self.assertEqual(self.nav.step(None, [])[0], STOP)
         self.assertGreater(self.nav.step((0.28, 0.0, math.pi), [])[0][0], 0)
         self.assertEqual(self.nav.step((0.25, 0.0, math.pi), [])[0], STOP)
-        self.assertEqual(self.nav.phase, "finished")
+        self.assertEqual(self.nav.phase, "retreat")
         self.assertEqual(self.nav.step(None, ball)[0], STOP)
+        # 退到墙前约 1 m 后重新开始沿墙扫球。
+        self.nav.step((1.25, 0.0, math.pi), [])
+        self.assertEqual(self.nav.phase, "search")
 
     def test_angled_tip_at_wall_limit_only_moves_along_wall(self):
         yaw = math.pi - 0.3

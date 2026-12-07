@@ -18,6 +18,8 @@ class DiameterVisionTest(unittest.TestCase):
         camera.image_size = (640, 480)
         camera.matrix = np.array([[500., 0., 320.], [0., 500., 240.], [0., 0., 1.]])
         camera.distortion = np.zeros(5)
+        # 本用例只验证焦距与球径反算距离，安装外参统一置零。
+        camera.origin = np.zeros(3)
         box = (311.5, 231.5, 328.5, 248.5)
         point = camera.position_from_diameter(box)
         self.assertAlmostEqual(point["x_m"], 0.5, places=3)

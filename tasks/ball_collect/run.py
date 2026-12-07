@@ -30,6 +30,9 @@ C26_MISSION_DEFAULTS = {
     "c26_mission_approach_speed_m_s": 0.30,
     "c26_mission_collect_speed_m_s": 0.20,
     "c26_mission_slow_distance_m": 0.30,
+    "c26_mission_ball_tie_m": 0.05,
+    "c26_mission_cluster_radius_m": 0.15,
+    "c26_mission_tag_margin_px": 36,
 }
 
 
@@ -87,7 +90,7 @@ def load_config(path, live, protocol="collect1"):
     if type(distance) not in (int, float) or not isfinite(distance) or distance <= 0:
         raise ValueError("tag_match_distance_m 须为正数")
     if config["tag_stop_clearance_m"] is not None:
-        for key in ("front_tip_forward_m", "tag_stop_clearance_m"):
+        for key in ("front_tip_forward_m", "tag_stop_clearance_m", "tag_wave_retreat_m"):
             value = config[key]
             if type(value) not in (int, float) or not isfinite(value) or value <= 0:
                 raise ValueError(f"{key} 须为正数")
@@ -227,7 +230,8 @@ def run(args, config):
     else:
         navigator = Navigator(config, ground.minimum_candidate_forward_m,
                               search_speed_m_s=mission_search_speed,
-                              collect_speed_m_s=collect_speed, slow_distance_m=slow_distance)
+                              collect_speed_m_s=collect_speed, slow_distance_m=slow_distance,
+                              ball_first=True)
         tag = WallTag(ground, config["tag_id"], config["tag_size_m"])
     mecanum = Mecanum(config["wheel_radius_m"], config["wheelbase_m"], config["track_m"])
 
@@ -291,6 +295,7 @@ def run(args, config):
             if heading is not None:
                 wheel_yaw = heading.update(counts, pose[2] if pose is not None else None, sampled_at)
             loss_elapsed = None
+            tag_view_limited = False
             if follower is not None:
                 phase, releases = "follow_ball", 0
                 velocity, reason = follower.step(balls)
@@ -314,8 +319,18 @@ def run(args, config):
                     elif reason in BALL_LOSS_REASONS:
                         velocity = STOP
             else:
+                previous_phase = navigator.phase
                 velocity, reason = navigator.step(pose, balls, wheel_yaw=wheel_yaw)
                 phase, releases = navigator.phase, navigator.deliveries
+                if pose is not None and previous_phase != "turn" and velocity != STOP:
+                    age_s = 0.0 if received_ns is None else max(0.0, (time.monotonic_ns() - received_ns) / 1e9)
+                    limited = tag.keep_in_view(velocity, age_s + 0.45, config["c26_mission_tag_margin_px"])
+                    tag_view_limited = limited != velocity
+                    velocity = limited
+                    if tag_view_limited and velocity == STOP:
+                        if reason == "search across wall":
+                            navigator.next_wall_search_direction()
+                        reason = "holding wall tag in view"
             # Camera-only approach keeps the configured wheel limit even when patrol uses a higher limit.
             wheel_limit = visual_wheel_limit if reason == "approach by camera" else config["max_wheel_rad_s"]
             wheels = mecanum.inverse(velocity, wheel_limit)
@@ -328,6 +343,8 @@ def run(args, config):
             status = json.dumps(dict(frame=number, vision=vision, detections=len(boxes), balls_m=balls, tag_pose=pose,
                                      phase=phase, reason=reason, velocity=velocity, wheels=wheels,
                                      loss_elapsed_s=loss_elapsed,
+                                     selected_ball_m=navigator.visual_target if navigator is not None else None,
+                                     tag_view_limited=tag_view_limited,
                                      factory_car_preview=c26_command(wheels, config) if chassis is None else None,
                                      c26_command_sent=c26_command(wheels, config) if use_c26 else None,
                                      encoder_abcd=counts, encoder_sample=sampled_at if use_c26 else None,
