@@ -68,7 +68,9 @@ class ChassisFeedbackTest(unittest.TestCase):
 
     def test_c26_cli_completes_delivery_and_resumes_lane_using_encoder_turns(self):
         config = load_config(ROOT / "configs/collector.json", False)
-        config.update(lane_starts=[[1.1, 0.0]], drive_calibrated=True, c26_watchdog_verified=True)
+        config.update(vision="hsv-diameter", c26_command_scale=1.0, c26_mission_collect_speed_m_s=0.05,
+                      wall_retreat_m=None,
+                      lane_starts=[[1.1, 0.0]], drive_calibrated=True, c26_watchdog_verified=True)
         stop_x = 0.23 + config["fork_forward_m"] + 0.017
         front = math.pi
         start = (1.1, 0.0, front)
@@ -77,6 +79,7 @@ class ChassisFeedbackTest(unittest.TestCase):
         # Each row supplies a wall pose, a ball observation and the raw encoder offset.
         scene = [
             (start, False, 0), ((1.0, 0.0, front), False, 0),
+            ((1.0, -0.8, front + math.radians(55)), False, 0),
             (*intercept_ball, 0), (*intercept_ball, 0), (*intercept_ball, 0),
             (None, False, 0), (intercept, False, 0),
             ((stop_x, 0.0, front), False, 0), ((stop_x + 0.05, 0.0, front), False, 0),
@@ -127,8 +130,15 @@ class ChassisFeedbackTest(unittest.TestCase):
         rows = [json.loads(line) for line in output.getvalue().splitlines()]
         by_reason = {row["reason"]: (i, row) for i, row in enumerate(rows)}
         self.assertEqual(len(rows), len(scene))
+        self.assertEqual(rows[1]["reason"], "search lane")
+        self.assertEqual(rows[1]["velocity"][2], 0.0)
+        self.assertTrue(rows[2]["tag_yaw_rejected"])
+        self.assertIsNone(rows[2]["tag_pose"])
+        self.assertAlmostEqual(rows[2]["heading_rad"], front)
+        self.assertEqual(rows[2]["velocity"][2], 0.0)
         self.assertEqual(rows[-1]["phase"], "finished")
         self.assertEqual(rows[-1]["releases"], 1)
+        self.assertTrue(all(max(map(abs, row["wheels"])) <= config["max_wheel_rad_s"] + 1e-9 for row in rows))
         self.assertIsNone(by_reason["quarter turn complete"][1]["tag_pose"])
         self.assertAlmostEqual(by_reason["quarter turn complete"][1]["heading_rad"], -math.pi / 2, delta=0.05)
         self.assertGreater(by_reason["quarter turn"][1]["velocity"][2], 0)
@@ -151,6 +161,7 @@ class ChassisFeedbackTest(unittest.TestCase):
             port="test", drive=True, protocol="c26", frames=2, output=None,
         )
         config = load_config(ROOT / "configs/collector.json", False)
+        config.update(c26_command_scale=1.0, visual_approach_speed_m_s=0.05)
         ground = Mock(image_size=(1440, 1080), minimum_candidate_forward_m=0.06)
         ground.position_from_diameter.return_value = {"x_m": 0.35, "y_m": 0.0}
         detector = Mock()

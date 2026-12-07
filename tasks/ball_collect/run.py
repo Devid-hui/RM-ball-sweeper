@@ -7,23 +7,27 @@ import time
 from concurrent.futures import ThreadPoolExecutor
 from contextlib import ExitStack
 from functools import partial
-from math import isfinite, tau
+from math import atan2, isfinite, tau
 from pathlib import Path
 
 import cv2
 
-from tasks.ball_collect.navigation import STOP, BallFollower, Navigator, fast_follow_velocity
+from tasks.ball_collect.navigation import STOP, BallFollower, Navigator, angle_error, fast_follow_velocity
 from tasks.ball_collect.openrf1 import (
     C26, ENCODER_SIGN_ABCD, LEGACY_CHANNEL_ORDER, WHEEL_ORDER, OpenRF1, WheelHeading, c26_command,
 )
 from tasks.ball_collect.ros_debug import RosDebug, debug_settings
-from tasks.ball_collect.wall_tag import WallTag
+from tasks.ball_collect.odometry import WallOdometry
+from tasks.ball_collect.wall_tag import TagViewGuard, WallTag
 from tasks.ball_detect.detect_cpu import BallDetector, image_frames
 from tasks.ball_detect.ground_position import BALL_RADIUS_M, GroundProjector
 from tasks.ball_detect.hsv import HsvBallDetector
 
 
 ROOT = Path(__file__).resolve().parents[2]
+MAX_TAG_YAW_JUMP_RAD = 0.35
+PUSH_WHEEL_RAD_S = 3.667
+RETREAT_WHEEL_RAD_S = 2.50
 BALL_LOSS_REASONS = ("visual target lost", "no visible ball", "ball lost, continuing forward")
 C26_MISSION_DEFAULTS = {
     "c26_mission_search_speed_m_s": 0.575,
@@ -49,6 +53,14 @@ def load_config(path, live, protocol="collect1"):
         value = config.get(key, 1.0)
         if type(value) not in (int, float) or not isfinite(value) or value <= 0:
             raise ValueError(f"{key} 须为正数")
+    retreat = config.get("wall_retreat_m")
+    if retreat is not None:
+        for key in ("wall_retreat_m", "wall_retreat_trigger_m", "wall_retreat_lost_ball_trigger_m",
+                    "wall_retreat_pause_s", "wall_retreat_speed_m_s", "wall_odometry_max_age_s",
+                    "wall_odometry_max_travel_m", "wall_odometry_margin_m"):
+            value = config.get(key)
+            if type(value) not in (int, float) or not isfinite(value) or value <= 0:
+                raise ValueError(f"{key} 须为正数")
     speed = config.get("c26_drive_speed_m_s")
     if speed is not None and (not isfinite(speed) or speed <= 0):
         raise ValueError("c26_drive_speed_m_s 须为正数")
@@ -185,21 +197,16 @@ def run(args, config):
     from ball_chassis import Mecanum
 
     c26_speed = config.get("c26_drive_speed_m_s") if args.protocol == "c26" else None
-    visual_wheel_limit = config["max_wheel_rad_s"]
     mission_search_speed = collect_speed = slow_distance = None
     if args.protocol == "c26" and not args.follow_ball:
         mission_search_speed = config["c26_mission_search_speed_m_s"]
         collect_speed = config["c26_mission_collect_speed_m_s"]
         slow_distance = config["c26_mission_slow_distance_m"]
-        config = dict(config, approach_speed_m_s=config["c26_mission_approach_speed_m_s"],
-                      max_wheel_rad_s=max(config["max_wheel_rad_s"],
-                                          mission_search_speed / config["wheel_radius_m"]))
+        config = dict(config, approach_speed_m_s=config["c26_mission_approach_speed_m_s"])
     elif c26_speed is not None:
         # 只把巡线和对准提速到实车速度。视觉接近和推送保持配置文件里的低速，
         # 否则 8 cm 停车间隙和叉口推送会在高速下一帧冲过去。
-        config = dict(config, search_speed_m_s=c26_speed, approach_speed_m_s=c26_speed,
-                      max_wheel_rad_s=max(config["max_wheel_rad_s"],
-                                          c26_speed / config["wheel_radius_m"]))
+        config = dict(config, search_speed_m_s=c26_speed, approach_speed_m_s=c26_speed)
     cv2.setNumThreads(1)
     ground = GroundProjector(args.calibration)
     vision = args.vision or config["vision"]
@@ -219,6 +226,8 @@ def run(args, config):
                               search_speed_m_s=mission_search_speed,
                               collect_speed_m_s=collect_speed, slow_distance_m=slow_distance)
         tag = WallTag(ground, config["tag_id"], config["tag_size_m"])
+    wall_odometry = WallOdometry(config) if navigator is not None and config.get("wall_retreat_m") is not None else None
+    tag_guard = TagViewGuard() if wall_odometry is not None else None
     mecanum = Mecanum(config["wheel_radius_m"], config["wheelbase_m"], config["track_m"])
 
     with ExitStack() as stack:
@@ -277,9 +286,21 @@ def run(args, config):
             positions = [locate(box) for box in boxes]
             balls = [(point["x_m"], point["y_m"]) for point in positions if point is not None]
             pose = tag.pose(image) if tag is not None else None
-            wheel_yaw = None
+            wheel_delta = wheel_yaw = estimated_wall_distance = None
+            tag_yaw_rejected = False
             if heading is not None:
-                wheel_yaw = heading.update(counts, pose[2] if pose is not None else None, sampled_at)
+                wheel_delta, wheel_yaw = heading.advance(counts, None, sampled_at)
+                if pose is not None:
+                    tag_yaw_rejected = (wheel_yaw is not None and
+                                        abs(angle_error(pose[2], wheel_yaw)) > MAX_TAG_YAW_JUMP_RAD)
+                    if tag_yaw_rejected:
+                        pose = None
+                    else:
+                        heading.yaw = wheel_yaw = pose[2]
+            if wall_odometry is not None:
+                estimated_wall_distance = wall_odometry.update(
+                    pose, wheel_delta, wheel_yaw, time.monotonic(), retreating=navigator.phase == "wall_retreat",
+                )
             loss_elapsed = None
             if follower is not None:
                 phase, releases = "follow_ball", 0
@@ -304,19 +325,54 @@ def run(args, config):
                     elif reason in BALL_LOSS_REASONS:
                         velocity = STOP
             else:
-                velocity, reason = navigator.step(pose, balls, wheel_yaw=wheel_yaw)
+                guarded = None
+                if tag_guard is not None and tag_guard.paused_at is not None:
+                    paused_at = tag_guard.paused_at
+                    now = time.monotonic()
+                    guarded = tag_guard.turn(tag if pose is not None else None, now)
+                    if guarded is None and navigator.retreat_scan_started_at is not None:
+                        # 回正用时不计入当前横移阶段。
+                        navigator.retreat_scan_started_at += now - paused_at
+                if guarded is not None:
+                    velocity, reason = guarded
+                else:
+                    velocity, reason = navigator.step(
+                        pose, balls, wheel_yaw=wheel_yaw, estimated_wall_distance=estimated_wall_distance,
+                        scan_lateral_m=wall_odometry.scan_offset_m if wall_odometry is not None else None,
+                    )
+                    # 完成退离后，即使 Tag 暂时不可见也允许执行限时扫球。
+                    if (wall_odometry is not None and pose is None and estimated_wall_distance is None
+                            and any(velocity[:2]) and navigator.phase != "wall_retreat_scan"):
+                        velocity, reason = STOP, "wall distance unavailable"
                 phase, releases = navigator.phase, navigator.deliveries
-            # Camera-only approach keeps the configured wheel limit even when patrol uses a higher limit.
-            wheel_limit = visual_wheel_limit if reason == "approach by camera" else config["max_wheel_rad_s"]
-            wheels = mecanum.inverse(velocity, wheel_limit)
+            wheel_limit = config["max_wheel_rad_s"]
+            if args.protocol == "c26" and wall_odometry is not None and phase == "push" and velocity[0] > 0.0:
+                # 直推时固定四轮目标转速，停车仍走原有零速路径。
+                wheels = (min(PUSH_WHEEL_RAD_S, wheel_limit),) * 4
+            elif args.protocol == "c26" and phase == "wall_retreat" and velocity[0] < 0.0:
+                wheels = (-min(RETREAT_WHEEL_RAD_S, wheel_limit),) * 4
+            else:
+                wheels = mecanum.inverse(velocity, wheel_limit)
             last_follow_speed = max(0.0, mecanum.forward(wheels)[0]) if reason == "following ball" else 0.0
             age_ms = frame_age_ms(received_ns, config["max_frame_age_s"])
+            if (tag_guard is not None and pose is not None and any(velocity[:2])
+                    and tag_guard.start_if_needed(tag, mecanum.forward(wheels), time.monotonic(),
+                                                  (age_ms or 0.0) / 1000.0 + 0.35)):
+                velocity, reason = STOP, "stopping before tag leaves view"
+                wheels = mecanum.inverse(STOP, wheel_limit)
             if chassis is not None:
                 reply_counts = chassis.send(wheels)
                 if reply_counts is not None:
                     counts = reply_counts
             status = json.dumps(dict(frame=number, vision=vision, detections=len(boxes), balls_m=balls, tag_pose=pose,
                                      phase=phase, reason=reason, velocity=velocity, wheels=wheels,
+                                     tag_yaw_rejected=tag_yaw_rejected,
+                                     tag_bearing_rad=angle_error(atan2(-pose[1], -pose[0]), pose[2])
+                                     if pose is not None else None,
+                                     wall_distance_m=pose[0] if pose is not None else estimated_wall_distance,
+                                     scan_lateral_m=wall_odometry.scan_offset_m if wall_odometry is not None else None,
+                                     wall_distance_source="tag" if pose is not None else (
+                                         "encoder" if estimated_wall_distance is not None else None),
                                      loss_elapsed_s=loss_elapsed,
                                      factory_car_preview=c26_command(wheels, config) if chassis is None else None,
                                      c26_command_sent=c26_command(wheels, config) if use_c26 else None,

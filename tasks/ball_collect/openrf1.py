@@ -118,26 +118,40 @@ class WheelHeading:
         self.sampled_at = None
         self.yaw = None
 
-    def update(self, counts, tag_yaw, sampled_at):
-        if self.previous is not None:
-            if self.c26:
-                delta, elapsed = c26_encoder_interval((self.sampled_at, self.previous), (sampled_at, counts))
-            else:
-                delta = [counter_delta(a, b) for a, b in zip(self.previous, counts)]
-                elapsed = sampled_at - self.sampled_at
-            # MCU 每 20 ms 采样。留出两个采样间隔和轮速波动，拒绝跳变或不确定的回绕。
-            limit = 2 + 2 * self.max_counts_s * (elapsed + 0.04)
-            if elapsed < 0 or (not self.c26 and limit >= 32768) or max(map(abs, delta)) > limit:
-                raise ValueError("编码器计数跳变或采样间隔过长，停车")
+    def counts_step(self, counts, sampled_at):
+        """校验并返回四路计数增量；第一次调用只记录基准。"""
+        if self.previous is None:
+            self.previous, self.sampled_at = counts, sampled_at
+            return None
+        if self.c26:
+            delta, elapsed = c26_encoder_interval((self.sampled_at, self.previous), (sampled_at, counts))
+        else:
+            delta = [counter_delta(a, b) for a, b in zip(self.previous, counts)]
+            elapsed = sampled_at - self.sampled_at
+        # MCU 每 20 ms 采样。留出两个采样间隔和轮速波动，拒绝跳变或不确定的回绕。
+        limit = 2 + 2 * self.max_counts_s * (elapsed + 0.04)
+        if elapsed < 0 or (not self.c26 and limit >= 32768) or max(map(abs, delta)) > limit:
+            raise ValueError("编码器计数跳变或采样间隔过长，停车")
+        self.previous, self.sampled_at = counts, sampled_at
+        return delta
+
+    def advance(self, counts, tag_yaw, sampled_at):
+        """消耗一次反馈，返回 (车体位移, 航向)。位移为 (dx, dy, dyaw)。"""
+        delta = self.counts_step(counts, sampled_at)
+        body = None
+        if delta is not None:
+            angles = [0.0] * 4
+            for index, value, sign in zip(self.wheel_indices, delta, self.encoder_sign_abcd):
+                angles[index] = value * sign * self.radians_per_count
+            body = self.model.forward(angles)
             if tag_yaw is None and self.yaw is not None:
-                angles = [0.0] * 4
-                for index, value, sign in zip(self.wheel_indices, delta, self.encoder_sign_abcd):
-                    angles[index] = value * sign * self.radians_per_count
-                self.yaw = remainder(self.yaw + self.model.forward(angles)[2], tau)
+                self.yaw = remainder(self.yaw + body[2], tau)
         if tag_yaw is not None:
             self.yaw = tag_yaw
-        self.previous, self.sampled_at = counts, sampled_at
-        return self.yaw
+        return body, self.yaw
+
+    def update(self, counts, tag_yaw, sampled_at):
+        return self.advance(counts, tag_yaw, sampled_at)[1]
 
 
 def open_serial(device, timeout=0.15):
