@@ -169,9 +169,11 @@ def run(args, config):
 
     c26_speed = config.get("c26_drive_speed_m_s") if args.protocol == "c26" else None
     if c26_speed is not None:
+        # 只把巡线和对准提速到实车速度。视觉接近和推送保持配置文件里的低速，
+        # 否则 8 cm 停车间隙和叉口推送会在高速下一帧冲过去。
         config = dict(config, search_speed_m_s=c26_speed, approach_speed_m_s=c26_speed,
-                      visual_approach_speed_m_s=c26_speed, push_speed_m_s=c26_speed,
-                      max_wheel_rad_s=c26_speed / config["wheel_radius_m"])
+                      max_wheel_rad_s=max(config["max_wheel_rad_s"],
+                                          c26_speed / config["wheel_radius_m"]))
     cv2.setNumThreads(1)
     ground = GroundProjector(args.calibration)
     vision = args.vision or config["vision"]

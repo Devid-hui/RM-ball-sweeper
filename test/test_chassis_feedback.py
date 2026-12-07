@@ -14,17 +14,21 @@ from tasks.ball_collect.run import ROOT, frame_age_ms, load_config, main, run
 
 
 class ChassisFeedbackTest(unittest.TestCase):
-    def test_default_drive_stops_before_opening_camera_or_serial(self):
-        with (
-            patch("sys.argv", ["collector", "--serial", "test", "--follow-ball", "--drive"]),
-            patch("tasks.ball_collect.run.run") as start,
-            redirect_stderr(io.StringIO()) as errors,
-            self.assertRaises(SystemExit) as exit_status,
-        ):
-            main()
-        self.assertEqual(exit_status.exception.code, 2)
-        self.assertIn("C26", errors.getvalue())
-        start.assert_not_called()
+    def test_unverified_config_stops_before_opening_camera_or_serial(self):
+        with tempfile.TemporaryDirectory() as directory:
+            path = Path(directory) / "vehicle.json"
+            path.write_text(json.dumps({"c26_watchdog_verified": False}))
+            with (
+                patch("sys.argv", ["collector", "--serial", "test", "--follow-ball",
+                                   "--drive", "--config", str(path)]),
+                patch("tasks.ball_collect.run.run") as start,
+                redirect_stderr(io.StringIO()) as errors,
+                self.assertRaises(SystemExit) as exit_status,
+            ):
+                main()
+            self.assertEqual(exit_status.exception.code, 2)
+            self.assertIn("C26", errors.getvalue())
+            start.assert_not_called()
 
     def test_follow_ball_sends_positive_then_zero_after_loss_timeout_over_collect1(self):
         args = SimpleNamespace(
@@ -183,11 +187,13 @@ class ChassisFeedbackTest(unittest.TestCase):
                 chassis.read_feedback()
         chassis.close()
 
-    def test_preview_defaults_cannot_enable_the_wheels(self):
-        path = ROOT / "configs/collector.json"
-        self.assertGreater(load_config(path, False)["encoder_counts_per_rev"], 0)
-        with self.assertRaisesRegex(ValueError, "drive_calibrated"):
-            load_config(path, True)
+    def test_unverified_config_cannot_enable_the_wheels(self):
+        with tempfile.TemporaryDirectory() as directory:
+            path = Path(directory) / "preview.json"
+            path.write_text(json.dumps({"c26_watchdog_verified": True, "drive_calibrated": False}))
+            self.assertGreater(load_config(path, False)["encoder_counts_per_rev"], 0)
+            with self.assertRaisesRegex(ValueError, "drive_calibrated"):
+                load_config(path, True)
 
     def test_previous_calibrated_config_still_works(self):
         settings = {"encoder_counts_per_rev": 1560, "drive_sign_abcd": [-1, 1, -1, 1]}

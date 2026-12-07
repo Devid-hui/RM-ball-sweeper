@@ -208,7 +208,7 @@ class Navigator:
         heading = atan2(self.drop[1] - match[1], self.drop[0] - match[0])
         forward, lateral = self.visual_target
         entry_gap = self.config["push_entry_gap_m"]
-        if (forward <= self.fork + entry_gap and abs(lateral) <= self.half_mouth / 2
+        if (forward <= self.fork + entry_gap and abs(lateral) <= self.half_mouth
                 and abs(angle_error(heading, pose[2])) <= 0.10):
             self.heading, self.phase = heading, "push"
             return STOP, "fork aligned"
