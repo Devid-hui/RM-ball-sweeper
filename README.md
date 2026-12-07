@@ -81,6 +81,40 @@ tools/run_collector.sh --serial DA6415777 --drive --config /path/to/vehicle.json
 
 加 `--follow-ball` 可先验证单球跟随。使用系统串口时传入 `--port /dev/ttyUSB0` 等实际设备并安装 pyserial。候选固件使用 `--drive --protocol collect1`，默认端口为 `/dev/ttyS4`，也可显式指定 `--port ch340`。车体速度以前进、左移、逆时针为正。
 
+## ROS 2 与 Foxglove 调试
+
+调试配置为 `configs/collector_debug.json`，使用 ONNX YOLO，带框图默认以至多 5 Hz 发布，JPEG 质量为 70。复用现有相机、检测、定位和运动决策。程序发布速度预演，调试配置与 `--drive` 互斥。
+
+在 ROCK 4D 上打开两个终端。当前板上安装的是 ROS 2 Lyrical。两个终端都要加载 ROS 环境。运行采球程序的 Python 必须能导入 `rclpy`，并与编译 `build-hik` 时使用的 Python 版本兼容。
+
+```bash
+source /opt/ros/lyrical/setup.bash
+sudo apt install "ros-${ROS_DISTRO}-foxglove-bridge"
+ros2 launch foxglove_bridge foxglove_bridge_launch.xml port:=8765
+```
+
+另一个终端进入项目根目录，使用能读取系统 ROS 依赖的 Python 环境。首次运行可创建带系统包访问权限的虚拟环境。去掉 `--follow-ball` 可预演带墙标的完整采球流程。
+
+```bash
+source /opt/ros/lyrical/setup.bash
+python3 -m venv --system-site-packages .venv-ros
+. .venv-ros/bin/activate
+python -m pip install numpy opencv-contrib-python-headless onnxruntime
+python -c "import rclpy, geometry_msgs.msg, sensor_msgs.msg"
+tools/run_collector.sh --serial DA6415777 --config configs/collector_debug.json --follow-ball
+```
+
+在 Mac 的 Foxglove 选择 Foxglove WebSocket，填 `ws://ROCK4D_IP:8765`。参见 [Foxglove ROS 2 连接说明](https://docs.foxglove.dev/docs/getting-started/frameworks/ros2)。
+
+| ROS 2 话题，统一前缀 `/ball_collect_debug/` | 面板与内容 |
+| --- | --- |
+| `image/compressed` | Image，原图视角的检测框和置信度 |
+| `detector_ms`、`loop_hz` | Plot 的 `.data`，检测耗时和处理循环频率 |
+| `velocity_preview` | Plot 的 `.twist.linear.x`、`.twist.linear.y`、`.twist.angular.z` |
+| `status` | Raw Messages 的 `.data`，球的位置、墙标位姿、决策原因和预览轮速的 JSON |
+
+Foxglove Parameters 面板中，`/ball_collect_debug` 节点支持在线修改 `yolo_confidence`、`yolo_nms_iou`、`image_hz` 和 `jpeg_quality`。也可用 `ros2 param set /ball_collect_debug yolo_confidence 0.40` 验证参数更新。修改在后续帧生效，重启时从 JSON 重新读取。跟随速度、墙标尺寸和相机标定通过项目配置修改后重启。
+
 ## 实车参数和验收
 
 任务参数集中在 `configs/collector.json`。可复制为场地专用 JSON，再用 `--config` 指定。相机参数在 `configs/hikrobot_DA6415777.yaml`，可用 `--calibration` 切换。
