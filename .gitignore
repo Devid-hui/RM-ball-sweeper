@@ -70,3 +70,7 @@ Testing/
 # project build & logs
 /build*/
 /logs/
+
+# 标定采集图与实车运行日志
+/calibration/
+*.jsonl

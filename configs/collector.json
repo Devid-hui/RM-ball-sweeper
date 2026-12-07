@@ -34,7 +34,7 @@
   "tag_recover_max_deg": 60.0,
   "tag_recover_speed_rad_s": 0.20,
   "tag_recover_pause_s": 1.0,
-  "blind_push_max_m": 0.30,
+  "blind_push_max_m": 0.50,
   "ball_first": true,
   "tag_match_distance_m": 0.10,
   "tag_loss_frames": 3,
