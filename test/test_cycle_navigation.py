@@ -109,7 +109,9 @@ class CycleNavigatorTest(unittest.TestCase):
         frame = self.anchored(0.30)
         velocity, reason = self.nav.step(frame, [], sight(0.30), now=0.0)
         self.assertEqual(reason, "search along wall")
-        self.assertEqual(velocity[0], 0.0)
+        # 边挤边扫：保留极低速推进，否则球停在正前方时永远扫不到。
+        self.assertGreater(velocity[0], 0.0)
+        self.assertLess(velocity[0], 0.05)
         self.assertNotEqual(velocity[1], 0.0)
 
     def test_search_drives_forward_with_a_lateral_sweep_far_from_the_wall(self):

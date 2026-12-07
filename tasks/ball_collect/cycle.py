@@ -31,7 +31,9 @@ CYCLE_DEFAULTS = {
     "cycle_tag_edge_frames": 2.0,
     "cycle_wall_search_speed_m_s": 0.10,
     "cycle_yaw_hold_rate_rad_s": 0.25,
-    "cycle_yaw_realign_rad": 0.10,
+    "cycle_yaw_realign_rad": 0.15,
+    "cycle_wall_advance_speed_m_s": 0.03,
+    "cycle_slow_distance_m": 0.50,
 }
 ALIGN_TOLERANCE_RAD = 0.10
 APPROACH_MISSES_BEFORE_RETRY = 3
@@ -181,7 +183,11 @@ class CycleNavigator:
         self.phase = "search"
         if frame.wall_distance_m <= self.tag_return_wall:
             return self.along_wall(frame, now)
-        return (self.search_speed, self.lateral_sweep(now),
+        # 接近回找距离时按剩余行程降速，避免高速冲到墙前才急停。
+        gap = frame.wall_distance_m - self.tag_return_wall
+        slow = self.config.get("cycle_slow_distance_m", 0.50)
+        speed = min(self.search_speed, max(self.wall_search_speed, gap / slow * self.search_speed))
+        return (speed, self.lateral_sweep(now),
                 self.yaw_damping(frame)), "search ball"
 
     def yaw_damping(self, frame):
@@ -193,7 +199,7 @@ class CycleNavigator:
     def along_wall(self, frame, now):
         """靠墙且无有效球时，保持墙距沿墙左右搜索。"""
         yaw = frame.pose[2]
-        limit = self.config.get("cycle_yaw_realign_rad", 0.10)
+        limit = self.config.get("cycle_yaw_realign_rad", 0.15)
         if abs(yaw) > limit:
             # 先停横移，把车头转回墙法线；转正后再沿墙走，避免平移和转向互相干扰。
             rate = self.config["cycle_yaw_hold_rate_rad_s"]
@@ -202,8 +208,13 @@ class CycleNavigator:
             if self.sweep_started is not None:
                 self.wall_sign = -self.wall_sign
             self.sweep_started = now
-        return (self.wall_sign * sin(yaw) * self.wall_search_speed,
-                self.wall_sign * cos(yaw) * self.wall_search_speed,
+        # 边横移边以极低速推进，否则球停在正前方时永远扫不到。
+        stop_line = (self.config["cycle_fork_tip_wall_distance_m"]
+                     + self.config["cycle_fork_tip_forward_m"] + 0.02)
+        advance = (self.config.get("cycle_wall_advance_speed_m_s", 0.03)
+                   if frame.wall_distance_m > stop_line else 0.0)
+        return (advance,
+                self.wall_sign * self.wall_search_speed,
                 0.0), "search along wall"
 
     def push_heading(self, frame):
