@@ -14,7 +14,8 @@ import cv2
 
 from tasks.ball_collect.navigation import STOP, BallFollower, Navigator, fast_follow_velocity
 from tasks.ball_collect.openrf1 import (
-    C26, ENCODER_SIGN_ABCD, LEGACY_CHANNEL_ORDER, WHEEL_ORDER, OpenRF1, WheelHeading, c26_command,
+    C26, ENCODER_SIGN_ABCD, LEGACY_CHANNEL_ORDER, WHEEL_ORDER, OpenRF1, WheelHeading,
+    c26_command, counter_delta,
 )
 from tasks.ball_collect.ros_debug import RosDebug, debug_settings
 from tasks.ball_collect.wall_tag import WallTag
@@ -259,6 +260,8 @@ def run(args, config):
         midpoint_s = config.get("c26_loss_mid_s", 2.0)
         stop_s = config.get("c26_loss_stop_s", 5.0)
         detection_pool = pending_detection = None
+        previous_counts = None
+        encoder_signs = config["c26_encoder_sign_abcd"] if use_c26 else ENCODER_SIGN_ABCD
         for image, received_ns in frames:
             if image is None:
                 if loss_started is not None and time.monotonic() - loss_started >= stop_s:
@@ -271,6 +274,13 @@ def run(args, config):
             if (image.shape[1], image.shape[0]) != ground.image_size:
                 raise ValueError(f"图像是 {image.shape[1]}×{image.shape[0]}，与标定 {ground.image_size} 不符")
             counts, sampled_at = chassis.read_feedback() if heading is not None else (None, None)
+            if navigator is not None and counts is not None and previous_counts is not None:
+                bits = 32 if use_c26 else 16
+                deltas = [counter_delta(a, b, bits) for a, b in zip(previous_counts, counts)]
+                forward = sum(d * sign for d, sign in zip(deltas, encoder_signs)) / 4
+                navigator.travel_m = (forward * tau * config["wheel_radius_m"]
+                                      / config["encoder_counts_per_rev"])
+            previous_counts = counts
             detection_image = image
             if loss_started is not None or pending_detection is not None:
                 boxes, scores, detector_ms = [], [], 0.0

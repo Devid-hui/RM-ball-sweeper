@@ -141,6 +141,7 @@ class Navigator:
         self.give_up_until = None
         self.blind_push_m = 0.0
         self.last_pose = None
+        self.travel_m = None  # 由运行入口按编码器位移注入，优先于速度估算
 
     def lane_endpoints(self):
         far_x, y = self.config["lane_starts"][self.lane]
@@ -436,7 +437,11 @@ class Navigator:
             return STOP, "finished"
         if self.tag_clearance is not None:
             now = monotonic()
-            travel = 0.0 if self.last_motion_at is None else self.last_speed * (now - self.last_motion_at)
+            if self.travel_m is not None:
+                travel = max(0.0, self.travel_m)
+                self.travel_m = None
+            else:
+                travel = 0.0 if self.last_motion_at is None else self.last_speed * (now - self.last_motion_at)
             # 最近一次视觉球位尚无场地锚点时，也要扣掉车在两帧之间可能走过的距离。
             self.visual_range_floor = max(0.0, self.visual_range_floor - travel)
             if pose is None:
