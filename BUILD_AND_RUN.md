@@ -35,6 +35,7 @@ tools/run_collector.sh --serial DA6415777 --vision onnx-ground --follow-ball
 
 # 实车，先架空核对轮序
 tools/run_collector.sh --serial DA6415777 --drive --config configs/collector.rock4d.json --follow-ball
+# 正式运行
 tools/run_collector.sh --serial DA6415777 --drive --config configs/collector.rock4d.json
 
 # 候选固件
