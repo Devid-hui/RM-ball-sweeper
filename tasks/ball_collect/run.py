@@ -13,6 +13,7 @@ from pathlib import Path
 import cv2
 
 from tasks.ball_collect.cycle import CYCLE_DEFAULTS, CycleNavigator
+from tasks.ball_collect.kinematics import TurnScaledMecanum
 from tasks.ball_collect.navigation import STOP, BallFollower, Navigator, fast_follow_velocity
 from tasks.ball_collect.odometry import RoundFrame
 from tasks.ball_collect.openrf1 import (
@@ -60,6 +61,9 @@ def load_config(path, live, protocol="collect1"):
         raise ValueError("cycle_rounds 须为正整数")
     if config.setdefault("mission", "lane") not in ("lane", "cycle"):
         raise ValueError("mission 须为 lane 或 cycle")
+    turn_scale = config.setdefault("turn_scale", 1.0)
+    if type(turn_scale) not in (int, float) or not isfinite(turn_scale) or turn_scale <= 0:
+        raise ValueError("turn_scale 须为正数")
     speed = config.get("c26_drive_speed_m_s")
     if speed is not None and (not isfinite(speed) or speed <= 0):
         raise ValueError("c26_drive_speed_m_s 须为正数")
@@ -239,6 +243,9 @@ def run(args, config):
                                   collect_speed_m_s=collect_speed, slow_distance_m=slow_distance)
         tag = WallTag(ground, config["tag_id"], config["tag_size_m"])
     mecanum = Mecanum(config["wheel_radius_m"], config["wheelbase_m"], config["track_m"])
+    turn_scale = config.get("turn_scale", 1.0)
+    if turn_scale != 1.0:
+        mecanum = TurnScaledMecanum(mecanum, turn_scale)
 
     with ExitStack() as stack:
         output = stack.enter_context(args.output.open("x")) if args.output else sys.stdout
