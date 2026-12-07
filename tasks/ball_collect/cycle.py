@@ -31,6 +31,7 @@ CYCLE_DEFAULTS = {
     "cycle_tag_edge_frames": 2.0,
     "cycle_wall_search_speed_m_s": 0.10,
     "cycle_yaw_hold_rate_rad_s": 0.25,
+    "cycle_yaw_realign_rad": 0.10,
 }
 ALIGN_TOLERANCE_RAD = 0.10
 APPROACH_MISSES_BEFORE_RETRY = 3
@@ -191,14 +192,19 @@ class CycleNavigator:
 
     def along_wall(self, frame, now):
         """靠墙且无有效球时，保持墙距沿墙左右搜索。"""
+        yaw = frame.pose[2]
+        limit = self.config.get("cycle_yaw_realign_rad", 0.10)
+        if abs(yaw) > limit:
+            # 先停横移，把车头转回墙法线；转正后再沿墙走，避免平移和转向互相干扰。
+            rate = self.config["cycle_yaw_hold_rate_rad_s"]
+            return (0.0, 0.0, max(-rate, min(rate, -yaw * 1.5))), "realign to wall"
         if self.sweep_started is None or now - self.sweep_started >= self.sweep_period:
             if self.sweep_started is not None:
                 self.wall_sign = -self.wall_sign
             self.sweep_started = now
-        yaw = frame.pose[2]
         return (self.wall_sign * sin(yaw) * self.wall_search_speed,
                 self.wall_sign * cos(yaw) * self.wall_search_speed,
-                self.yaw_damping(frame)), "search along wall"
+                0.0), "search along wall"
 
     def push_heading(self, frame):
         """推送方向：从球指向墙标。"""
