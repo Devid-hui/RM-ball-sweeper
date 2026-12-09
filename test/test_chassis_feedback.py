@@ -32,7 +32,7 @@ class ChassisFeedbackTest(unittest.TestCase):
 
     def test_follow_ball_sends_positive_then_zero_after_loss_timeout_over_collect1(self):
         args = SimpleNamespace(
-            calibration=None, vision="hsv-diameter", follow_ball=True, images=None, serial="test",
+            calibration=None, vision="onnx-ground", threads=None, follow_ball=True, images=None, serial="test",
             port="test", drive=True, protocol="collect1", frames=3, output=None,
         )
         config = load_config(ROOT / "configs/collector.json", False)
@@ -40,7 +40,7 @@ class ChassisFeedbackTest(unittest.TestCase):
         camera = Mock()
         camera.read.return_value = (image, None)
         ground = Mock(image_size=(1440, 1080), minimum_candidate_forward_m=0.06)
-        ground.position_from_diameter.side_effect = [{"x_m": 0.35, "y_m": 0.0}, {"x_m": 0.34, "y_m": 0.0}]
+        ground.position.side_effect = [{"x_m": 0.35, "y_m": 0.0}, {"x_m": 0.34, "y_m": 0.0}]
         detector = Mock()
         detector.detect.side_effect = [([object()], None), ([object()], None), ([], None)]
         serial = Mock()
@@ -50,7 +50,7 @@ class ChassisFeedbackTest(unittest.TestCase):
         with (
             patch.dict("sys.modules", {"ball_camera": SimpleNamespace(HikCamera=Mock(return_value=camera))}),
             patch("tasks.ball_collect.run.GroundProjector", return_value=ground),
-            patch("tasks.ball_collect.run.HsvBallDetector", return_value=detector),
+            patch("tasks.ball_collect.run.BallDetector", return_value=detector),
             patch.object(openrf1, "open_serial", return_value=serial),
             patch("tasks.ball_collect.navigation.monotonic", side_effect=[100.0, 100.2, 101.3]),
             redirect_stdout(io.StringIO()) as output,
@@ -68,7 +68,7 @@ class ChassisFeedbackTest(unittest.TestCase):
 
     def test_c26_cli_completes_delivery_and_resumes_lane_using_encoder_turns(self):
         config = load_config(ROOT / "configs/collector.json", False)
-        config.update(vision="hsv-diameter", c26_command_scale=1.0, c26_mission_collect_speed_m_s=0.05,
+        config.update(vision="onnx-ground", c26_command_scale=1.0, c26_mission_collect_speed_m_s=0.05,
                       wall_retreat_m=None,
                       lane_starts=[[1.1, 0.0]], drive_calibrated=True, c26_watchdog_verified=True)
         stop_x = 0.23 + config["fork_forward_m"] + 0.017
@@ -97,7 +97,7 @@ class ChassisFeedbackTest(unittest.TestCase):
         camera = Mock()
         camera.read.return_value = (image, None)
         ground = Mock(image_size=(1440, 1080), minimum_candidate_forward_m=0.06)
-        ground.position_from_diameter.return_value = {"x_m": 0.10, "y_m": 0.0}
+        ground.position.return_value = {"x_m": 0.10, "y_m": 0.0}
         detector = Mock()
         detector.detect.side_effect = [([object()] if ball else [], None) for _, ball, _ in scene]
         tag = Mock()
@@ -118,7 +118,7 @@ class ChassisFeedbackTest(unittest.TestCase):
                 patch("sys.argv", ["collector", "--serial", "test", "--drive", "--ros-debug", "--config", str(path)]),
                 patch.dict("sys.modules", {"ball_camera": SimpleNamespace(HikCamera=Mock(return_value=camera))}),
                 patch("tasks.ball_collect.run.GroundProjector", return_value=ground),
-                patch("tasks.ball_collect.run.HsvBallDetector", return_value=detector),
+                patch("tasks.ball_collect.run.BallDetector", return_value=detector),
                 patch("tasks.ball_collect.run.WallTag", return_value=tag),
                 patch("tasks.ball_collect.run.RosDebug", return_value=debug),
                 patch.object(openrf1, "open_serial", return_value=transport) as open_link,
@@ -157,13 +157,13 @@ class ChassisFeedbackTest(unittest.TestCase):
 
     def test_c26_sends_stop_if_command_acknowledgment_is_missing(self):
         args = SimpleNamespace(
-            calibration=None, vision="hsv-diameter", follow_ball=True, images=None, serial="test",
+            calibration=None, vision="onnx-ground", threads=None, follow_ball=True, images=None, serial="test",
             port="test", drive=True, protocol="c26", frames=2, output=None,
         )
         config = load_config(ROOT / "configs/collector.json", False)
         config.update(c26_command_scale=1.0, visual_approach_speed_m_s=0.05)
         ground = Mock(image_size=(1440, 1080), minimum_candidate_forward_m=0.06)
-        ground.position_from_diameter.return_value = {"x_m": 0.35, "y_m": 0.0}
+        ground.position.return_value = {"x_m": 0.35, "y_m": 0.0}
         detector = Mock()
         detector.detect.return_value = ([object()], None)
         transport = Mock()
@@ -174,7 +174,7 @@ class ChassisFeedbackTest(unittest.TestCase):
         with (
             patch("tasks.ball_collect.run.collection_frames", return_value=(item for item in [frame, frame])),
             patch("tasks.ball_collect.run.GroundProjector", return_value=ground),
-            patch("tasks.ball_collect.run.HsvBallDetector", return_value=detector),
+            patch("tasks.ball_collect.run.BallDetector", return_value=detector),
             patch.object(openrf1, "open_serial", return_value=transport),
             redirect_stdout(io.StringIO()),
             self.assertRaisesRegex(RuntimeError, "cmdOk"),

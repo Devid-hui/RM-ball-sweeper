@@ -26,17 +26,6 @@
   "c26_command_scale": 4.0,
   "c26_drive_speed_m_s": null,
   "vision": "onnx-ground",
-  "hsv_lower": [
-    18,
-    45,
-    35
-  ],
-  "hsv_upper": [
-    46,
-    255,
-    255
-  ],
-  "diameter_scale": 1.0,
   "fork_forward_m": 0.06,
   "fork_width_m": 0.2,
   "tag_id": 0,

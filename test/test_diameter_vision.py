@@ -1,12 +1,9 @@
-import json
 import unittest
 from pathlib import Path
 
-import cv2
 import numpy as np
 
 from tasks.ball_detect import ground_position
-from tasks.ball_detect.hsv import HsvBallDetector
 
 
 ROOT = Path(__file__).resolve().parents[1]
@@ -28,12 +25,3 @@ class DiameterVisionTest(unittest.TestCase):
         self.assertAlmostEqual(corrected["x_m"], camera_offset + 1.1 * (point["x_m"] - camera_offset))
         self.assertIsNone(camera.position_from_diameter((0., 0., 17., 17.)))
         self.assertIsNone(camera.position_from_diameter((319., 239., 321., 241.)))
-
-    def test_hsv_accepts_round_ball_and_rejects_long_stripe(self):
-        config = json.loads((ROOT / "configs/collector.json").read_text())
-        hsv = np.zeros((120, 160, 3), dtype=np.uint8)
-        cv2.circle(hsv, (42, 55), 12, (28, 140, 180), -1)
-        cv2.rectangle(hsv, (80, 58), (144, 62), (28, 140, 180), -1)
-        boxes, _ = HsvBallDetector(config).detect(cv2.cvtColor(hsv, cv2.COLOR_HSV2BGR))
-        self.assertEqual(len(boxes), 1)
-        np.testing.assert_allclose(boxes[0], (30, 43, 54, 67), atol=1)

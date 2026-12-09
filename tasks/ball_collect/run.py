@@ -6,7 +6,6 @@ import sys
 import time
 from concurrent.futures import ThreadPoolExecutor
 from contextlib import ExitStack
-from functools import partial
 from math import atan2, isfinite, tau
 from pathlib import Path
 
@@ -21,7 +20,6 @@ from tasks.ball_collect.odometry import WallOdometry
 from tasks.ball_collect.wall_tag import TagViewGuard, WallTag
 from tasks.ball_detect.detect_cpu import BallDetector, image_frames
 from tasks.ball_detect.ground_position import BALL_RADIUS_M, GroundProjector
-from tasks.ball_detect.hsv import HsvBallDetector
 
 
 ROOT = Path(__file__).resolve().parents[2]
@@ -46,7 +44,7 @@ def load_config(path, live, protocol="collect1"):
                 "tag_size_m", "search_speed_m_s", "approach_speed_m_s", "push_speed_m_s",
                 "visual_approach_speed_m_s", "visual_standoff_m", "push_entry_gap_m", "reverse_m",
                 "max_wheel_rad_s", "max_frame_age_s", "camera_startup_timeout_s",
-                "run_limit_s", "turn_timeout_s", "diameter_scale", "c26_command_scale"):
+                "run_limit_s", "turn_timeout_s", "c26_command_scale"):
         if not isfinite(config[key]) or config[key] <= 0:
             raise ValueError(f"{key} 须为正数")
     for key in ("no_tag_search_speed_m_s", "no_tag_sweep_amplitude_m", "no_tag_sweep_period_s"):
@@ -210,14 +208,9 @@ def run(args, config):
     cv2.setNumThreads(1)
     ground = GroundProjector(args.calibration)
     vision = args.vision or config["vision"]
-    if vision == "hsv-diameter":
-        detector = HsvBallDetector(config)
-        locate = partial(ground.position_from_diameter, scale=config["diameter_scale"])
-    elif vision == "onnx-ground":
-        detector = BallDetector(threads=args.threads)
-        locate = ground.position
-    else:
-        raise ValueError(f"未知的 vision 配置 {vision!r}")
+    if vision != "onnx-ground":
+        raise ValueError(f"仅支持 onnx-ground 检球，当前配置为 {vision!r}")
+    detector = BallDetector(threads=args.threads)
     follower = navigator = tag = None
     if args.follow_ball:
         follower = BallFollower(config, ground.minimum_candidate_forward_m)
@@ -235,7 +228,7 @@ def run(args, config):
         debug = None
         debug_config = config.get("debug_ros2", {})
         if debug_config.get("enable"):
-            debug = RosDebug(debug_config, detector if vision == "onnx-ground" else None)
+            debug = RosDebug(debug_config, detector)
             stack.callback(debug.close)
         frames = collection_frames(args, config)
         stack.callback(frames.close)
@@ -283,7 +276,7 @@ def run(args, config):
                 if debug is not None:
                     debug.update_parameters()
                 boxes, scores, detector_ms = detect_frame(detector, image)
-            positions = [locate(box) for box in boxes]
+            positions = [ground.position(box) for box in boxes]
             balls = [(point["x_m"], point["y_m"]) for point in positions if point is not None]
             pose = tag.pose(image) if tag is not None else None
             wheel_delta = wheel_yaw = estimated_wall_distance = None
@@ -405,7 +398,7 @@ def main():
     parser.add_argument("--threads", type=int)
     parser.add_argument("--exposure-ms", type=float, help="海康相机手动曝光时间，单位 ms，默认 8")
     parser.add_argument("--gain", type=float, help="海康相机手动增益，默认 8")
-    parser.add_argument("--vision", choices=["hsv-diameter", "onnx-ground"], help="覆盖配置中的识球和测距方案")
+    parser.add_argument("--vision", choices=["onnx-ground"], help="使用 ONNX 检球和地面投影测距")
     parser.add_argument("--frames", type=int)
     parser.add_argument("--output", type=Path)
     args = parser.parse_args()

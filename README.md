@@ -42,7 +42,7 @@ BALL_COLLECTOR_BUILD_DIR="$PWD/build-collector" tools/run_collector.sh \
 
 球入叉后可以离开画面。推送和后退途中丢失墙标都停车。按墙标定位到投放区后，小车先停、后退，再从实测车头方向原地转 90°。转动时墙标可能离开前摄视野，实车用四轮编码器补测航向。随后转回朝墙方向，重新看到墙标才平移到刚才中断的路段。日志中的 `releases` 统计完成的投放流程，实际留在区内的球数需要现场清点。
 
-在项目根目录构建运动学绑定并回放。两种视觉方案都需要 NumPy 和带 `aruco.ArucoDetector` 的 OpenCV。构建绑定需要 CMake、C++17、pybind11 和当前 Python 的开发头文件。Ubuntu 已装系统 OpenCV 时，可以用 `python3 -m venv --system-site-packages build-collector/venv` 建立环境，再运行 `. build-collector/venv/bin/activate`。使用 `onnx-ground` 时还需安装 `onnxruntime`。
+在项目根目录构建运动学绑定并回放。运行需要 ONNX Runtime、NumPy 和带 `aruco.ArucoDetector` 的 OpenCV。构建绑定需要 CMake、C++17、pybind11 和当前 Python 的开发头文件。Ubuntu 已装系统 OpenCV 时，可以用 `python3 -m venv --system-site-packages build-collector/venv` 建立环境，再运行 `. build-collector/venv/bin/activate`。
 
 ```bash
 cmake -S . -B build-collector -DBALL_BUILD_CAPTURE=OFF -DBALL_BUILD_RUNTIME=ON \
@@ -53,7 +53,7 @@ PYTHONPATH=build-collector python3 -m tasks.ball_collect.run --images test/pictu
 PYTHONPATH=build-collector python3 -m unittest discover -s test -p 'test_*.py'
 ```
 
-默认按提案中的方案 A 运行 `hsv-diameter`，用 HSV 颜色提取圆形轮廓，根据 17 mm 球径及其成像视角测距。`--vision onnx-ground` 使用仓库中的 ONNX 模型识球，并把球心像素投影到距地 8.5 mm 的平面。需长期使用该方案时，将配置文件的 `vision` 设为 `onnx-ground`。图像回放输出 JSON 行。
+采球程序使用 ONNX 模型识球，并把球心像素投影到距地 8.5 mm 的平面。完整任务通过墙面 AprilTag 估计车体位姿。图像回放输出 JSON 行。
 
 在 ROCK 4D 上用下文的海康相机依赖构建两个绑定。通过启动脚本做相机预演，核对输出中的 `balls_m`、`tag_pose` 和 `wheels`。脚本在 Python 启动前将海康 SDK 运行库目录加入搜索路径。使用非默认构建目录或解释器时，设置 `BALL_COLLECTOR_BUILD_DIR` 和 `BALL_COLLECTOR_PYTHON`。
 
@@ -117,7 +117,7 @@ tools/run_collector.sh --serial DA6415777 --drive --config configs/collector.roc
 | `--images` | 用图片回放，不能与 `--drive` 同时使用 |
 | `--serial` | 海康相机序列号 |
 | `--frames` | 处理帧数后退出 |
-| `--vision` | 覆盖配置的识球方案，`hsv-diameter` 或 `onnx-ground` |
+| `--vision` | 仅支持 `onnx-ground`，默认启用 |
 | `--calibration` | 相机内参和外参，默认 `configs/hikrobot_DA6415777.yaml` |
 | `--config` | 场地或实车 JSON，默认 `configs/collector.json` |
 | `--drive` | 启用实车轮速和编码器反馈 |
@@ -258,7 +258,6 @@ ros2 bag info bags/debug-01        # 查看话题和消息数
 | `lane_starts`、`lane_end_x_m` | 两条路段远端 X 为 1.10 m，Y 为 ±0.25 m，近端 X 为 0.40 m | 按实地净空和相机有效视宽调整。第二条从近端往远端扫。换道前核对相邻两路能覆盖两路之间的球，倒退路段需保持净空。 |
 | `reverse_m`、`turn_direction`、`turn_timeout_s` | 0.20 m、1、10 s | 先量后退至前叉离开球堆所需距离，再对地面直角线量实际转角。1 为左转，−1 为右转。软件进入目标角 0.05 rad（约 2.9°）内时停车。若超时，先查轮序、计数和打滑。 |
 | 相机 YAML 的 `camera_matrix`、`distortion_coefficients`、`camera_to_chassis` | 1440×1080，光心高 0.10 m，安装角均为 0° | 核对工作画幅，量相机相对车体中心的位置和俯角。在前方 0.25、0.50、1.00 m 和左右偏移处摆球，逐点比较输出的前向、左向坐标。 |
-| `hsv_lower`、`hsv_upper`、`diameter_scale` | [18,45,35]、[46,255,255]、1.0 | 方案 A 的黄绿色起始范围。用现场光照下的球和空地调颜色，避免只提取到球的一小块。用相机光心到球心的实测距离与估计距离之比修正比例，再换距离复测。 |
 
 **2026-11-26 架空单轮实测**。OpenRF1 的 `$Car` 参数按 A/B/C/D 排列，本次对应 **前左、前右、后左、后右**。ROCK 4D 经 CH340 接 OpenRF1 的 MV 口，依次单轮转动约 3 秒，每轮转动和归零指令均收到 `cmdOk`。见 [单轮实测记录](firmware/openrf1/README.md#2026-11-26-架空单轮实测)。
 
